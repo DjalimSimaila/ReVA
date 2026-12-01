@@ -6,6 +6,7 @@
 class PointPredictor{
   public:
     PointPredictor();
+    void reset();
     void correct(cv::Mat measurement);
     cv::Point2f predict();
   private:

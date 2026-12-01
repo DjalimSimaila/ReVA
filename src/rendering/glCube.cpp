@@ -1,0 +1,867 @@
+#include <GL/glew.h>     
+#include <GLFW/glfw3.h>  
+
+#include <glm/glm.hpp>           
+#include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/type_ptr.hpp>  
+
+#include <opencv2/calib3d.hpp> 
+#include <opencv2/imgcodecs.hpp>
+#include <opencv2/imgproc.hpp>
+#include <algorithm>
+#include <array>
+#include <cstdlib>
+#include <deque>
+#include <iostream>
+#include <string>
+
+#include "game/game.hpp"
+#include "rendering/renderer.hpp"
+#include "pose/tilt.hpp"
+
+namespace {
+// Dimensions courantes de la feuille en mm (paysage 297x210, portrait 210x297).
+// Mises à jour par glCubeSetGame à partir de l'orientation déduite par estimatePose.
+float sheetW_ = 297.f, sheetH_ = 210.f;
+const glm::vec3 SHEET_COLOR(1.f, 1.f, 1.f);           
+const glm::vec3 BACKGROUND(0.25f, 0.25f, 0.3f);        
+const glm::vec3 TILT_PLANE_COLOR(0.35f, 0.65f, 0.75f);
+
+const char* vertexSrc = R"(
+#version 330 core
+layout(location = 0) in vec3 aPos;  
+uniform mat4 uMVP;                 
+void main() {
+  gl_Position = uMVP * vec4(aPos, 1.0);
+}
+)";
+
+const char* fragmentSrc = R"(
+#version 330 core
+uniform vec3 uColor;
+uniform float uAlpha;
+out vec4 FragColor;
+void main() {
+  FragColor = vec4(uColor, uAlpha);
+}
+)";
+
+// Shaders du fond caméra : quad plein écran en clip-space direct (-1..1).
+const char* bgVertexSrc = R"(
+#version 330 core
+layout(location = 0) in vec2 aPos;  // position du quad en clip-space
+out vec2 vUV;
+void main() {
+  vUV = aPos * 0.5 + 0.5;           // -1..1 -> 0..1
+  gl_Position = vec4(aPos, 0.0, 1.0);
+}
+)";
+
+const char* bgFragmentSrc = R"(
+#version 330 core
+in vec2 vUV;
+uniform sampler2D uTexture;
+out vec4 FragColor;
+void main() {
+  FragColor = texture(uTexture, vUV);
+}
+)";
+
+// Deux triangles formant un quad plein écran.
+const float BG_QUAD[] = {
+    -1.f, -1.f,  1.f, -1.f,  1.f, 1.f,
+    -1.f, -1.f,  1.f,  1.f, -1.f, 1.f,
+};
+
+// Shaders "sprite" : quad unité texturé, transformé par uMVP (repère de la feuille).
+const char* spriteVertexSrc = R"(
+#version 330 core
+layout(location = 0) in vec2 aPos;  // quad unité centré, -0.5..0.5
+uniform mat4 uMVP;
+out vec2 vUV;
+void main() {
+  vUV = aPos + 0.5;                 // 0..1
+  gl_Position = uMVP * vec4(aPos, 0.0, 1.0);
+}
+)";
+
+const char* spriteFragmentSrc = R"(
+#version 330 core
+in vec2 vUV;
+uniform sampler2D uTexture;
+uniform vec3 uTint;
+out vec4 FragColor;
+void main() {
+  FragColor = texture(uTexture, vUV) * vec4(uTint, 1.0);
+}
+)";
+
+const float SPRITE_QUAD[] = {
+    -0.5f, -0.5f,  0.5f, -0.5f,  0.5f, 0.5f,
+    -0.5f, -0.5f,  0.5f,  0.5f, -0.5f, 0.5f,
+};
+
+
+GLFWwindow* window = nullptr;
+GLuint program = 0;           
+GLint mvpLoc = -1, colorLoc = -1, alphaLoc = -1;
+GLuint vao = 0, vbo = 0;     
+GLuint ebo = 0;               
+glm::mat4 proj(1.f);           
+glm::mat4 lastModelView(1.f); 
+bool hasPose = false;          
+
+// Plan de référence du tilt + axes de la feuille (touche T).
+GLuint axisVao = 0, axisVbo = 0;
+bool tiltPlaneEnabled = true;
+
+// Ressources du passthrough (fond caméra).
+GLuint bgProgram = 0, bgVao = 0, bgVbo = 0, bgTexture = 0;
+GLint bgTextureLoc = -1;
+int bgTexW = 0, bgTexH = 0;       // taille actuellement allouée pour la texture
+bool bgEnabled = true;            // passthrough actif par défaut
+bool bgDirty = false;             // un nouveau frame attend d'être uploadé
+cv::Mat bgPixels;                 // dernier frame en RGB, déjà retourné verticalement
+
+// --- Jeu de rythme (rendu par sprites texturés) ---
+struct SpriteTex {
+  GLuint id = 0;
+  int w = 0;
+  int h = 0;
+};
+
+GLuint spriteProgram = 0, spriteVao = 0, spriteVbo = 0;
+GLint spriteMvpLoc = -1, spriteTintLoc = -1, spriteTextureLoc = -1;
+bool rhythmReady = false;
+
+SpriteTex noteTex[4];
+SpriteTex judgeTex[4];
+SpriteTex judgePressedTex[4];
+SpriteTex judgementTex[5];   // Perfect, Great, Good, Bad, Miss
+SpriteTex digitTex[10];
+SpriteTex whiteTex;          // 1x1 blanc pour les rectangles colorés (barre HP, fonds)
+
+const reva::RhythmGame* gamePtr = nullptr;
+const reva::TiltDetector* tiltPtr = nullptr;
+double gameNow = 0.0;
+
+// Entrées clavier (remplies par le callback GLFW, consommées par main).
+std::deque<int> tapQueue;
+std::array<bool, 4> keyHeld = {false, false, false, false};
+bool resetRequested = false;
+bool passthroughToggleRequested = false;
+bool pauseToggleRequested = false;
+bool tiltPlaneToggleRequested = false;
+
+// Mapping des directions validé sur les assets :
+// les PNG Arrow-note/<dir>.png sont DÉJÀ orientés et colorés par direction.
+// On les dessine donc sans rotation supplémentaire (sinon double rotation) ; le
+// résultat visuel est bien : up -> +Y de la feuille, down -> -Y, left -> -X,
+// right -> +X. Vérifié : le canal alpha de down.png = up.png tourné de 180°, etc.
+// (Les réceptacles Arrows-judge/<dir>.png sont eux aussi déjà orientés.)
+
+const int N_SHEET_TRIS = 6;
+
+GLuint compileShader(GLenum type, const char* src) {
+  GLuint s = glCreateShader(type);
+  glShaderSource(s, 1, &src, nullptr);
+  glCompileShader(s);
+  GLint ok;
+  glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+  if (!ok) {
+    char log[512];
+    glGetShaderInfoLog(s, 512, nullptr, log);
+    std::cerr << "Erreur shader :\n" << log << std::endl;
+  }
+  return s;
+}
+
+// Prépare le programme + le quad du fond caméra (appelé par glCubeInit).
+void initBackground() {
+  GLuint vs = compileShader(GL_VERTEX_SHADER, bgVertexSrc);
+  GLuint fs = compileShader(GL_FRAGMENT_SHADER, bgFragmentSrc);
+  bgProgram = glCreateProgram();
+  glAttachShader(bgProgram, vs);
+  glAttachShader(bgProgram, fs);
+  glLinkProgram(bgProgram);
+  glDeleteShader(vs);
+  glDeleteShader(fs);
+  bgTextureLoc = glGetUniformLocation(bgProgram, "uTexture");
+
+  glGenVertexArrays(1, &bgVao);
+  glGenBuffers(1, &bgVbo);
+  glBindVertexArray(bgVao);
+  glBindBuffer(GL_ARRAY_BUFFER, bgVbo);
+  glBufferData(GL_ARRAY_BUFFER, sizeof(BG_QUAD), BG_QUAD, GL_STATIC_DRAW);
+  glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), (void*)0);
+  glEnableVertexAttribArray(0);
+  glBindVertexArray(0);
+  glBindBuffer(GL_ARRAY_BUFFER, 0);
+}
+
+// Upload du frame stocké. À appeler avec le contexte OpenGL courant.
+void uploadBackground() {
+  if (bgPixels.empty()) return;
+  if (bgTexture == 0) glGenTextures(1, &bgTexture);
+
+  glBindTexture(GL_TEXTURE_2D, bgTexture);
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 1);  // lignes RGB non alignées sur 4 octets
+  const int w = bgPixels.cols, h = bgPixels.rows;
+  if (w != bgTexW || h != bgTexH) {
+    // (Re)allocation : texture NPOT, filtrage linéaire, pas de mipmaps.
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, w, h, 0, GL_RGB, GL_UNSIGNED_BYTE, bgPixels.data);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    bgTexW = w;
+    bgTexH = h;
+  } else {
+    // Même taille : chemin rapide, on remplace juste le contenu.
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGB, GL_UNSIGNED_BYTE, bgPixels.data);
+  }
+  bgDirty = false;
+}
+
+// Prépare le programme + le quad partagé des sprites du jeu.
+void initSpriteProgram() {
+  GLuint vs = compileShader(GL_VERTEX_SHADER, spriteVertexSrc);
+  GLuint fs = compileShader(GL_FRAGMENT_SHADER, spriteFragmentSrc);
+  spriteProgram = glCreateProgram();
+  glAttachShader(spriteProgram, vs);
+  glAttachShader(spriteProgram, fs);
+  glLinkProgram(spriteProgram);
+  glDeleteShader(vs);
+  glDeleteShader(fs);
+  spriteMvpLoc = glGetUniformLocation(spriteProgram, "uMVP");
+  spriteTintLoc = glGetUniformLocation(spriteProgram, "uTint");
+  spriteTextureLoc = glGetUniformLocation(spriteProgram, "uTexture");
+
+  glGenVertexArrays(1, &spriteVao);
+  glGenBuffers(1, &spriteVbo);
+  glBindVertexArray(spriteVao);
+  glBindBuffer(GL_ARRAY_BUFFER, spriteVbo);
+  glBufferData(GL_ARRAY_BUFFER, sizeof(SPRITE_QUAD), SPRITE_QUAD, GL_STATIC_DRAW);
+  glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), (void*)0);
+  glEnableVertexAttribArray(0);
+  glBindVertexArray(0);
+  glBindBuffer(GL_ARRAY_BUFFER, 0);
+}
+
+// Texture 1x1 blanche, teintée par uTint pour dessiner des rectangles unis.
+void makeWhiteTexture() {
+  const unsigned char px[4] = {255, 255, 255, 255};
+  glGenTextures(1, &whiteTex.id);
+  glBindTexture(GL_TEXTURE_2D, whiteTex.id);
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  whiteTex.w = 1;
+  whiteTex.h = 1;
+}
+
+// Sprite centré en (x, y) dans le plan de la feuille, taillé en millimètres.
+// z est l'altitude au-dessus de la feuille ; rotDeg tourne autour de Z.
+void drawSprite(const SpriteTex& tex, float x, float y, float z,
+                float w, float h, float rotDeg, const glm::vec3& tint) {
+  if (tex.id == 0) return;
+
+  glm::mat4 model(1.f);
+  model = glm::translate(model, glm::vec3(x, y, z));
+  model = glm::rotate(model, glm::radians(rotDeg), glm::vec3(0.f, 0.f, 1.f));
+  model = glm::scale(model, glm::vec3(w, h, 1.f));
+
+  glm::mat4 mvp = proj * lastModelView * model;
+  glUniformMatrix4fv(spriteMvpLoc, 1, GL_FALSE, glm::value_ptr(mvp));
+  glUniform3fv(spriteTintLoc, 1, glm::value_ptr(tint));
+  glBindTexture(GL_TEXTURE_2D, tex.id);
+  glDrawArrays(GL_TRIANGLES, 0, 6);
+}
+
+void drawRect(float x, float y, float z, float w, float h, const glm::vec3& color) {
+  drawSprite(whiteTex, x, y, z, w, h, 0.f, color);
+}
+
+// Chiffres du score/combo (sprites), hauteur h en mm.
+void drawNumber(int value, float x, float y, float h, float z,
+                const glm::vec3& tint, bool centered) {
+  if (digitTex[0].id == 0) return;
+
+  std::string s = std::to_string(std::abs(value));
+  float w = h * (float)digitTex[0].w / (float)digitTex[0].h;
+  const float gap = 1.0f;
+  float total = s.size() * w + (s.size() - 1) * gap;
+  float cx = centered ? x - total * 0.5f : x;
+
+  for (char c : s) {
+    int d = c - '0';
+    if (d >= 0 && d <= 9)
+      drawSprite(digitTex[d], cx + w * 0.5f, y, z, w, h, 0.f, tint);
+    cx += w + gap;
+  }
+}
+
+// Plan de référence du tilt (perpendiculaire à l'axe optique, centré sur la feuille)
+// + axes X/Y/Z de la feuille, pour comparer avec le repère OpenCV. Touche T.
+void drawTiltReference() {
+  if (!hasPose) return;
+
+  // Centre de la feuille = translation de lastModelView.
+  const glm::vec3 center(lastModelView[3][0], lastModelView[3][1], lastModelView[3][2]);
+
+  glUseProgram(program);
+  glEnable(GL_BLEND);
+  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+  glDisable(GL_DEPTH_TEST);
+  glDepthMask(GL_FALSE);
+
+  // Plan de référence : orientation identité en repère caméra, taille de la feuille.
+  glm::mat4 model = glm::translate(glm::mat4(1.f), center);
+  model = glm::scale(model, glm::vec3(sheetW_, sheetH_, 1.f));
+  glm::mat4 mvp = proj * model;
+  glUniformMatrix4fv(mvpLoc, 1, GL_FALSE, glm::value_ptr(mvp));
+  glUniform3fv(colorLoc, 1, glm::value_ptr(TILT_PLANE_COLOR));
+  glUniform1f(alphaLoc, 0.20f);
+  glBindVertexArray(vao);
+  glDrawElements(GL_TRIANGLES, N_SHEET_TRIS, GL_UNSIGNED_INT, (void*)0);
+
+  // Axes de la feuille : colonnes de la rotation de lastModelView, 50 mm.
+  const float L = 50.f;
+  const glm::vec3 ex(lastModelView[0]);
+  const glm::vec3 ey(lastModelView[1]);
+  const glm::vec3 ez(lastModelView[2]);
+  const glm::vec3 px = center + L * ex;
+  const glm::vec3 py = center + L * ey;
+  const glm::vec3 pz = center + L * ez;
+  const float verts[18] = {
+      center.x, center.y, center.z, px.x, px.y, px.z,
+      center.x, center.y, center.z, py.x, py.y, py.z,
+      center.x, center.y, center.z, pz.x, pz.y, pz.z,
+  };
+
+  glBindVertexArray(axisVao);
+  glBindBuffer(GL_ARRAY_BUFFER, axisVbo);
+  glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(verts), verts);
+  glUniformMatrix4fv(mvpLoc, 1, GL_FALSE, glm::value_ptr(proj));
+  glUniform1f(alphaLoc, 1.f);
+  glLineWidth(2.f);
+  glUniform3f(colorLoc, 1.f, 0.15f, 0.15f);
+  glDrawArrays(GL_LINES, 0, 2);   // X rouge
+  glUniform3f(colorLoc, 0.15f, 1.f, 0.15f);
+  glDrawArrays(GL_LINES, 2, 2);   // Y vert
+  glUniform3f(colorLoc, 0.2f, 0.4f, 1.f);
+  glDrawArrays(GL_LINES, 4, 2);   // Z bleu
+  glLineWidth(1.f);
+
+  glBindVertexArray(0);
+  glDepthMask(GL_TRUE);
+  glEnable(GL_DEPTH_TEST);
+  glDisable(GL_BLEND);
+}
+
+// Callback GLFW (fenêtre OpenGL) : taps, état des touches, commandes globales.
+void rhythmKeyCallback(GLFWwindow*, int key, int, int action, int) {
+  int dir = -1;
+  switch (key) {
+    case GLFW_KEY_UP:    dir = 0; break;
+    case GLFW_KEY_DOWN:  dir = 1; break;
+    case GLFW_KEY_LEFT:  dir = 2; break;
+    case GLFW_KEY_RIGHT: dir = 3; break;
+    default: break;
+  }
+
+  if (dir >= 0) {
+    if (action == GLFW_PRESS) {
+      tapQueue.push_back(dir);
+      keyHeld[dir] = true;
+    } else if (action == GLFW_RELEASE) {
+      keyHeld[dir] = false;
+    }
+    return;
+  }
+
+  if (action != GLFW_PRESS) return;
+  if (key == GLFW_KEY_R) resetRequested = true;
+  if (key == GLFW_KEY_P) passthroughToggleRequested = true;
+  if (key == GLFW_KEY_SPACE) pauseToggleRequested = true;
+  if (key == GLFW_KEY_T) tiltPlaneToggleRequested = true;
+}
+
+glm::mat4 projectionFromK(const cv::Mat& K, int W, int H, float near, float far) {
+  float fx = (float)K.at<double>(0, 0), fy = (float)K.at<double>(1, 1);
+  float cx = (float)K.at<double>(0, 2), cy = (float)K.at<double>(1, 2);
+  glm::mat4 P(0.f);              
+  P[0][0] = 2.f * fx / W;      
+  P[2][0] = 2.f * cx / W - 1.f; 
+  P[1][1] = -2.f * fy / H;     
+  P[2][1] = 1.f - 2.f * cy / H;  
+  P[2][2] = (far + near) / (far - near);  
+  P[3][2] = -2.f * far * near / (far - near);
+  P[2][3] = 1.f;              
+  return P;
+}
+
+glm::mat4 modelViewFromPose(const cv::Mat& rvec, const cv::Mat& tvec) {
+  cv::Mat R;
+  cv::Rodrigues(rvec, R); 
+  glm::mat4 M(1.f);
+  for (int r = 0; r < 3; ++r) {
+    for (int c = 0; c < 3; ++c) M[c][r] = (float)R.at<double>(r, c); 
+    M[3][r] = (float)tvec.at<double>(r);                            
+  }
+  return M;
+}
+}  
+
+void glCubeSetBackground(const cv::Mat& bgrFrame) {
+  if (!bgEnabled || bgrFrame.empty()) return;
+
+  // OpenCV : BGR, origine en haut à gauche. OpenGL : RGB, origine en bas à gauche.
+  // On fait la conversion et le retournement ici ; glCubeDraw ne fait plus que l'upload.
+  cv::Mat rgb;
+  cv::cvtColor(bgrFrame, rgb, cv::COLOR_BGR2RGB);
+  cv::flip(rgb, bgPixels, 0);
+  bgDirty = true;
+}
+
+void glCubeToggleBackground() {
+  bgEnabled = !bgEnabled;
+}
+
+bool glCubeBackgroundEnabled() {
+  return bgEnabled;
+}
+
+bool glTexLoad(const std::string& pngPath, GLuint* texOut, int* wOut, int* hOut) {
+  cv::Mat img = cv::imread(pngPath, cv::IMREAD_UNCHANGED);
+  if (img.empty()) {
+    std::cerr << "Texture introuvable : " << pngPath << std::endl;
+    return false;
+  }
+
+  // On garde l'alpha et on convertit BGRA/BGR -> RGBA, puis retournement vertical
+  // pour passer de l'origine OpenCV (haut-gauche) à celle d'OpenGL (bas-gauche).
+  cv::Mat rgba;
+  if (img.channels() == 4)      cv::cvtColor(img, rgba, cv::COLOR_BGRA2RGBA);
+  else if (img.channels() == 3) cv::cvtColor(img, rgba, cv::COLOR_BGR2RGBA);
+  else if (img.channels() == 1) cv::cvtColor(img, rgba, cv::COLOR_GRAY2RGBA);
+  else return false;
+  cv::flip(rgba, rgba, 0);
+
+  GLuint tex = 0;
+  glGenTextures(1, &tex);
+  glBindTexture(GL_TEXTURE_2D, tex);
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, rgba.cols, rgba.rows, 0,
+               GL_RGBA, GL_UNSIGNED_BYTE, rgba.data);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+  *texOut = tex;
+  if (wOut) *wOut = rgba.cols;
+  if (hOut) *hOut = rgba.rows;
+  return true;
+}
+
+bool glRhythmInit() {
+  initSpriteProgram();
+  makeWhiteTexture();
+
+  const char* dirNames[4] = {"up", "down", "left", "right"};
+  const char* judgementFiles[5] = {
+      "mania-hit300g-0.png",  // Perfect
+      "mania-hit300.png",     // Great
+      "mania-hit100.png",     // Good
+      "mania-hit50.png",      // Bad
+      "mania-hit0.png",       // Miss (PNG transparent)
+  };
+
+  bool ok = true;
+  for (int i = 0; i < 4; ++i) {
+    std::string d(dirNames[i]);
+    ok &= glTexLoad("../assets/Arrow-note/" + d + ".png",
+                    &noteTex[i].id, &noteTex[i].w, &noteTex[i].h);
+    ok &= glTexLoad("../assets/Arrows-judge/" + d + ".png",
+                    &judgeTex[i].id, &judgeTex[i].w, &judgeTex[i].h);
+    ok &= glTexLoad("../assets/Arrows-judge/" + d + "-pressed.png",
+                    &judgePressedTex[i].id, &judgePressedTex[i].w, &judgePressedTex[i].h);
+  }
+  for (int i = 0; i < 5; ++i)
+    ok &= glTexLoad("../assets/mania-judge/" + std::string(judgementFiles[i]),
+                    &judgementTex[i].id, &judgementTex[i].w, &judgementTex[i].h);
+  for (int d = 0; d < 10; ++d)
+    ok &= glTexLoad("../assets/digits/default-" + std::to_string(d) + ".png",
+                    &digitTex[d].id, &digitTex[d].w, &digitTex[d].h);
+
+  rhythmReady = ok;
+  if (!ok) std::cerr << "Certaines textures du jeu sont manquantes." << std::endl;
+  return ok;
+}
+
+void glRhythmDraw(const reva::RhythmGame& game, const reva::TiltDetector* tilt,
+                  double nowSec, const std::array<bool, 4>& keys) {
+  if (!rhythmReady || !hasPose) return;
+
+  // Mise en page en millimètres dans le repère feuille aligné écran. Les bords sont
+  // à ±sheetW_/2 et ±sheetH_/2 : les spawns suivent donc le portrait/paysage.
+  const float MARGIN = 20.f;
+  const float SPAWN_X = sheetW_ * 0.5f + MARGIN;
+  const float SPAWN_Y = sheetH_ * 0.5f + MARGIN;
+  const float halfW = sheetW_ * 0.5f;
+  const float halfH = sheetH_ * 0.5f;
+  const float NOTE_SIZE = 55.f;
+  const float JUDGE_SIZE = 84.f;       // plus grand que la flèche continue
+  const float CENTER_ARROW_SIZE = 70.f;
+  const float Z_JUDGE = 0.5f;
+  const float Z_NOTE = 0.6f;
+  const float Z_CENTER = 0.8f;
+  const float Z_UI = 1.0f;
+
+  // Les PNG Arrow-note/<dir>.png et Arrows-judge/<dir>.png sont DÉJÀ orientés
+  // (et colorés) par direction : on les dessine donc à rotation 0.
+  // Table logique équivalente si l'on partait de la texture "up" seule :
+  // up 0°, down 180°, left +90° (antihoraire), right -90° (horaire).
+
+  glUseProgram(spriteProgram);
+  glUniform1i(spriteTextureLoc, 0);
+  glActiveTexture(GL_TEXTURE0);
+  glBindVertexArray(spriteVao);
+  glEnable(GL_BLEND);
+  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+  // Le jeu est un calque toujours visible : on coupe le test de profondeur.
+  glDisable(GL_DEPTH_TEST);
+
+  const glm::vec3 white(1.f);
+
+  const double tiltAngle = tilt ? tilt->angleDeg() : 0.0;
+  // angleDeg est horaire positif (0 = haut, 90 = droite) ; glm::rotate positif
+  // est antihoraire -> on inverse pour que la pointe suive bien l'inclinaison.
+  const float spriteAngle = -(float)tiltAngle;
+
+  // Direction active : inclinaison OU clavier debug. Sert au réceptacle.
+  int activeDir = -1;
+  for (int d = 0; d < 4; ++d) {
+    if ((tilt && tilt->active(d)) || keys[d]) {
+      activeDir = d;
+      break;
+    }
+  }
+
+  // 1) Réceptacle central. Choix simple : toujours affiché. Il prend la direction
+  //    active (version pressed) ou suit l'angle continu quand rien n'est actif.
+  if (activeDir >= 0)
+    drawSprite(judgePressedTex[activeDir], 0.f, 0.f, Z_JUDGE,
+               JUDGE_SIZE, JUDGE_SIZE, 0.f, white);
+  else
+    drawSprite(judgeTex[0], 0.f, 0.f, Z_JUDGE,
+               JUDGE_SIZE, JUDGE_SIZE, spriteAngle, white);
+
+  // 2) Notes : spawn hors du bord correspondant, puis interpolation linéaire
+  //    vers le centre. Elles arrivent au centre exactement à hitTime.
+  const double approach = game.approach() > 0.0 ? game.approach() : 1.5;
+  for (const reva::Note& n : game.notes()) {
+    if (n.judged || n.dir < 0 || n.dir > 3) continue;
+    double progress = 1.0 - (n.hitTime - nowSec) / approach;
+    if (progress < 0.0 || progress > 1.2) continue;
+
+    float sx = 0.f, sy = 0.f;
+    switch (n.dir) {
+      case 0: sy = SPAWN_Y; break;
+      case 1: sy = -SPAWN_Y; break;
+      case 2: sx = -SPAWN_X; break;
+      case 3: sx = SPAWN_X; break;
+    }
+    const float x = sx * (float)(1.0 - progress);
+    const float y = sy * (float)(1.0 - progress);
+    drawSprite(noteTex[n.dir], x, y, Z_NOTE,
+               NOTE_SIZE, NOTE_SIZE, 0.f, white);
+  }
+
+  // 3) Flèche centrale continue, feedback permanent de l'inclinaison.
+  //    Dessinée après les notes pour rester visible en permanence.
+  drawSprite(noteTex[0], 0.f, 0.f, Z_CENTER,
+             CENTER_ARROW_SIZE, CENTER_ARROW_SIZE, spriteAngle, white);
+
+  // 4) Jugement courant, au centre de la feuille pendant 0,4 s.
+  if (game.hasJudgement() && nowSec - game.lastJudgementTime() <= 0.4) {
+    const SpriteTex& t = judgementTex[game.lastJudgement()];
+    float ih = 70.f;
+    float iw = ih * (float)t.w / (float)(t.h > 0 ? t.h : 1);
+    drawSprite(t, 0.f, 0.f, 2.0f, iw, ih, 0.f, white);
+  }
+
+  // 5) Score en chiffres, coin haut-gauche de la feuille.
+  const float digitH = 10.f;
+  drawNumber(game.score(), -halfW + 8.f, halfH - 17.f, digitH, Z_UI, white, false);
+
+  // 6) Combo au centre-haut, à partir de 2.
+  if (game.combo() >= 2)
+    drawNumber(game.combo(), 0.f, halfH - 17.f, digitH, Z_UI, white, true);
+
+  // 7) Barre de HP en haut de la feuille (vert -> rouge), proportionnelle à la largeur.
+  const float barW = sheetW_ * 0.67f, barH = 6.f, barY = halfH - 5.f;
+  drawRect(0.f, barY, Z_UI, barW, barH, glm::vec3(0.1f, 0.1f, 0.1f));
+  float ratio = (float)game.hp() / 100.f;
+  ratio = std::max(0.f, std::min(1.f, ratio));
+  glm::vec3 hpColor = glm::mix(glm::vec3(0.9f, 0.15f, 0.15f),
+                               glm::vec3(0.15f, 0.85f, 0.2f), ratio);
+  drawRect(-barW * 0.5f + barW * ratio * 0.5f, barY, Z_UI + 0.1f,
+           barW * ratio, barH, hpColor);
+
+  glEnable(GL_DEPTH_TEST);
+  glDisable(GL_BLEND);
+  glBindVertexArray(0);
+}
+
+void glRhythmClose() {
+  SpriteTex* groups[] = {noteTex, judgeTex, judgePressedTex};
+  const int counts[] = {4, 4, 4};
+  for (int g = 0; g < 3; ++g)
+    for (int i = 0; i < counts[g]; ++i)
+      if (groups[g][i].id) glDeleteTextures(1, &groups[g][i].id);
+
+  for (int i = 0; i < 5; ++i)
+    if (judgementTex[i].id) glDeleteTextures(1, &judgementTex[i].id);
+  for (int i = 0; i < 10; ++i)
+    if (digitTex[i].id) glDeleteTextures(1, &digitTex[i].id);
+  if (whiteTex.id) glDeleteTextures(1, &whiteTex.id);
+
+  if (spriteVbo) glDeleteBuffers(1, &spriteVbo);
+  if (spriteVao) glDeleteVertexArrays(1, &spriteVao);
+  if (spriteProgram) glDeleteProgram(spriteProgram);
+
+  for (int i = 0; i < 4; ++i) {
+    noteTex[i].id = 0;
+    judgeTex[i].id = 0;
+    judgePressedTex[i].id = 0;
+  }
+  for (int i = 0; i < 5; ++i) judgementTex[i].id = 0;
+  for (int i = 0; i < 10; ++i) digitTex[i].id = 0;
+  whiteTex.id = 0;
+  spriteVbo = spriteVao = spriteProgram = 0;
+  rhythmReady = false;
+}
+
+bool glRhythmPollTap(int* dirOut) {
+  if (tapQueue.empty()) return false;
+  if (dirOut) *dirOut = tapQueue.front();
+  tapQueue.pop_front();
+  return true;
+}
+
+bool glRhythmPollReset() {
+  bool requested = resetRequested;
+  resetRequested = false;
+  return requested;
+}
+
+bool glPollPassthroughToggle() {
+  bool requested = passthroughToggleRequested;
+  passthroughToggleRequested = false;
+  return requested;
+}
+
+bool glPollPauseToggle() {
+  bool requested = pauseToggleRequested;
+  pauseToggleRequested = false;
+  return requested;
+}
+
+bool glPollTiltPlaneToggle() {
+  bool requested = tiltPlaneToggleRequested;
+  tiltPlaneToggleRequested = false;
+  return requested;
+}
+
+void glCubeToggleTiltPlane() {
+  tiltPlaneEnabled = !tiltPlaneEnabled;
+}
+
+bool glCubeTiltPlaneEnabled() {
+  return tiltPlaneEnabled;
+}
+
+void glRhythmKeyStates(std::array<bool, 4>& out) {
+  out = keyHeld;
+}
+
+void glCubeSetGame(const reva::RhythmGame* game, const reva::TiltDetector* tilt,
+                   const SheetFrame& sheet, double nowSec) {
+  gamePtr = game;
+  tiltPtr = tilt;
+  sheetW_ = sheet.w;
+  sheetH_ = sheet.h;
+  gameNow = nowSec;
+}
+
+bool glCubeInit(const CameraParams& cam, cv::Size size) {
+  if (!glfwInit()) {
+    std::cerr << "Impossible d'initialiser GLFW" << std::endl;
+    return false;
+  }
+  glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
+  glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+  glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+  glfwWindowHint(GLFW_RESIZABLE, GLFW_FALSE);  
+  window = glfwCreateWindow(size.width, size.height, "Reva OpenGL", nullptr, nullptr);
+  if (!window) {
+    std::cerr << "Impossible de creer la fenetre OpenGL" << std::endl;
+    glfwTerminate();
+    return false;
+  }
+  glfwMakeContextCurrent(window);  
+  glfwSetKeyCallback(window, rhythmKeyCallback);
+  glfwSwapInterval(0);             
+
+  glewExperimental = GL_TRUE;
+  if (glewInit() != GLEW_OK) {
+    std::cerr << "Impossible d'initialiser GLEW" << std::endl;
+    return false;
+  }
+
+  // Quad unité partagé : feuille (mise à l'échelle par le modèle) et plan de tilt.
+  float vertices[] = {
+      -0.5f, -0.5f, 0.f,  0.5f, -0.5f, 0.f,  0.5f, 0.5f, 0.f,  -0.5f, 0.5f, 0.f,
+  };
+
+  unsigned int indices[] = {
+      0, 1, 2,  2, 3, 0,
+  };
+
+  glGenVertexArrays(1, &vao);  
+  glGenBuffers(1, &vbo);      
+  glGenBuffers(1, &ebo);       
+  glBindVertexArray(vao);
+  glBindBuffer(GL_ARRAY_BUFFER, vbo);
+  glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STATIC_DRAW);
+  glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo);
+  glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(indices), indices, GL_STATIC_DRAW);
+  glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void*)0);
+  glEnableVertexAttribArray(0);
+  glBindVertexArray(0);
+
+  // VBO dynamique pour les 3 axes de la feuille (6 sommets, 3 couleurs).
+  glGenVertexArrays(1, &axisVao);
+  glGenBuffers(1, &axisVbo);
+  glBindVertexArray(axisVao);
+  glBindBuffer(GL_ARRAY_BUFFER, axisVbo);
+  glBufferData(GL_ARRAY_BUFFER, 6 * 3 * sizeof(float), nullptr, GL_DYNAMIC_DRAW);
+  glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void*)0);
+  glEnableVertexAttribArray(0);
+  glBindVertexArray(0);
+
+  GLuint vs = compileShader(GL_VERTEX_SHADER, vertexSrc);
+  GLuint fs = compileShader(GL_FRAGMENT_SHADER, fragmentSrc);
+  program = glCreateProgram();
+  glAttachShader(program, vs);
+  glAttachShader(program, fs);
+  glLinkProgram(program);
+  glDeleteShader(vs);
+  glDeleteShader(fs);
+  mvpLoc = glGetUniformLocation(program, "uMVP");
+  colorLoc = glGetUniformLocation(program, "uColor");
+  alphaLoc = glGetUniformLocation(program, "uAlpha");
+
+  glEnable(GL_DEPTH_TEST);          
+  proj = projectionFromK(cam.K, size.width, size.height, 10.f, 10000.f);  
+
+  initBackground();
+  return true;
+}
+
+bool glCubeDraw(bool found, const cv::Mat& rvec, const cv::Mat& tvec) {
+  if (!window) return false;
+  glfwMakeContextCurrent(window);
+
+  if (found) {
+    lastModelView = modelViewFromPose(rvec, tvec);
+    hasPose = true;
+  }
+
+  int fbW, fbH;
+  glfwGetFramebufferSize(window, &fbW, &fbH);  
+  glViewport(0, 0, fbW, fbH);
+  glClearColor(BACKGROUND.r, BACKGROUND.g, BACKGROUND.b, 1.f);
+  glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+  // Upload lazy : le contexte OpenGL est courant ici.
+  if (bgEnabled && bgDirty) uploadBackground();
+
+  // Fond caméra (passthrough) : quad plein écran, dessiné avant la scène 3D.
+  // Le quad est étiré à la taille de la fenêtre (ratio non conservé pour l'instant).
+  if (bgEnabled && bgTexture != 0) {
+    glDisable(GL_DEPTH_TEST);
+    glUseProgram(bgProgram);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, bgTexture);
+    glUniform1i(bgTextureLoc, 0);
+    glBindVertexArray(bgVao);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    glBindVertexArray(0);
+    glEnable(GL_DEPTH_TEST);
+  }
+
+  if (hasPose) {
+    // Feuille : quad unité mis à l'échelle des dimensions courantes (portrait/paysage)
+    // et posé à z = -0.5 mm dans le repère feuille.
+    // (Le cube OpenGL a été retiré ; le cube 2D de debug reste dans la fenêtre OpenCV.)
+    glm::mat4 sheetModel = glm::translate(glm::mat4(1.f), glm::vec3(0.f, 0.f, -0.5f));
+    sheetModel = glm::scale(sheetModel, glm::vec3(sheetW_, sheetH_, 1.f));
+    glm::mat4 mvp = proj * lastModelView * sheetModel;
+    glUseProgram(program);
+    glUniformMatrix4fv(mvpLoc, 1, GL_FALSE, glm::value_ptr(mvp));
+    glUniform1f(alphaLoc, 1.f);
+    glBindVertexArray(vao);
+    glUniform3fv(colorLoc, 1, glm::value_ptr(SHEET_COLOR));
+    glDrawElements(GL_TRIANGLES, N_SHEET_TRIS, GL_UNSIGNED_INT, (void*)0);
+  }
+
+  // Jeu de rythme : dessiné après la feuille, avant le swap.
+  if (gamePtr) {
+    std::array<bool, 4> held;
+    glRhythmKeyStates(held);
+    glRhythmDraw(*gamePtr, tiltPtr, gameNow, held);
+  }
+
+  // Plan de référence du tilt + axes de la feuille, toujours visibles par-dessus.
+  if (hasPose && tiltPlaneEnabled) drawTiltReference();
+
+  glfwSwapBuffers(window); 
+  glfwPollEvents();     
+
+  return !(glfwWindowShouldClose(window) || glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS ||
+           glfwGetKey(window, GLFW_KEY_Q) == GLFW_PRESS);
+}
+
+void glCubeClose() {
+  if (!window) return;
+  glfwMakeContextCurrent(window);
+  glRhythmClose();
+  glDeleteVertexArrays(1, &vao);
+  glDeleteBuffers(1, &vbo);
+  glDeleteBuffers(1, &ebo);
+  glDeleteProgram(program);
+
+  // Ressources du plan de tilt / axes.
+  glDeleteVertexArrays(1, &axisVao);
+  glDeleteBuffers(1, &axisVbo);
+
+  // Ressources du fond caméra.
+  glDeleteVertexArrays(1, &bgVao);
+  glDeleteBuffers(1, &bgVbo);
+  glDeleteProgram(bgProgram);
+  if (bgTexture) glDeleteTextures(1, &bgTexture);
+  bgTexture = 0;
+  bgTexW = bgTexH = 0;
+  bgDirty = false;
+  bgPixels.release();
+
+  glfwDestroyWindow(window);
+  glfwTerminate();
+  window = nullptr;
+}

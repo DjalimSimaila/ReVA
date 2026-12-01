@@ -1,7 +1,7 @@
 #include <cstdlib>
 #include <opencv2/imgproc.hpp>
 #include <queue>
-#include <utils.hpp>
+#include "vision/utils.hpp"
 
 
 cv::Mat growRegion(const cv::Mat& image, cv::Point seed, int satTol, int step) {

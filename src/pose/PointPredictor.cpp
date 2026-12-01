@@ -1,7 +1,11 @@
-#include "prediction.hpp"
+#include "pose/prediction.hpp"
 #include <opencv2/core/types.hpp>
 
 PointPredictor::PointPredictor(){
+  reset();
+}
+
+void PointPredictor::reset(){
   this->KF->transitionMatrix = (cv::Mat_<float>(4, 4) << 1, 0, 1, 0,
       0, 1, 0, 1,
       0, 0, 1, 0,
