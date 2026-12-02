@@ -147,9 +147,16 @@ public class SheetPoseReceiver : MonoBehaviour
         if (got)
         {
             ReceivedPoses++;
-            if (msg.found && cameraStreamer != null && cameraStreamer.TryGetCapturePose(msg.id, out var camPose))
+            statPoses++;
+            if (!msg.found) statAbsent++;
+            else if (cameraStreamer != null && cameraStreamer.TryGetCapturePose(msg.id, out var camPose))
+            {
                 ApplyPose(camPose, msg);
+                statApplied++;
+            }
+            else statNoCamPose++;
         }
+        LogStats();
 
         bool tracking = Time.time - lastSeen < hideAfter;
         if (sheet != null && sheet.gameObject.activeSelf != tracking)
@@ -158,6 +165,25 @@ public class SheetPoseReceiver : MonoBehaviour
             if (!tracking) placed = false;
         }
         UpdateStatus(tracking);
+    }
+
+    // Diagnostic toutes les 2 s : adb logcat -s Unity | grep ReVA
+    int statPoses, statApplied, statAbsent, statNoCamPose, statFrames, statMirror0;
+    float statSince;
+
+    void LogStats()
+    {
+        statFrames++;
+        float el = Time.realtimeSinceStartup - statSince;
+        if (el < 2f) return;
+        int images = mirror != null ? mirror.ReceivedFrames - statMirror0 : 0;
+        if (pcConnected)
+            Debug.Log($"[ReVA] {el:0.0} s : {statPoses} poses ({statApplied} appliquées, {statAbsent} sans feuille, " +
+                      $"{statNoCamPose} sans pose caméra), {images} images du jeu, {statFrames / el:0} img/s, " +
+                      $"feuille {(sheet != null && sheet.gameObject.activeSelf ? "affichée" : "masquée")}");
+        statPoses = statApplied = statAbsent = statNoCamPose = statFrames = 0;
+        statMirror0 = mirror != null ? mirror.ReceivedFrames : 0;
+        statSince = Time.realtimeSinceStartup;
     }
 
     void ApplyPose(Pose camPose, PoseMsg msg)

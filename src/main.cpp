@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cstdlib>
 #include <array>
 #include <fstream>
 #include <iostream>
@@ -202,6 +203,13 @@ int main(int argc, char* argv[]) {
       glCubeSetBackground(last.frame);
       session.onTracking(last.found, last.tilt.calibrated(), last.time);
       if (headset) headset->sendPose(last.frameId, last.found, last.rvec, last.tvec);
+      if (std::getenv("REVA_POSE_DEBUG")) {
+        static int n = 0;
+        if (n++ % 15 == 0)
+          std::cout << "[pose] image " << last.frameId << (last.found ? " trouvee" : " absente")
+                    << " age " << (int)((reva::monotonicSec() - last.time) * 1000) << " ms"
+                    << std::endl;
+      }
       if (debug) showDebug(last, cam);
     } else if (tracking.ended()) {
       break;

@@ -164,7 +164,7 @@ L'app Unity `quest/ReVAQuest` envoie la caméra passthrough du casque en MJPEG n
 
 - `VisionProcessor` lit les URL `http://` avec `reva::MjpegStream` (en-tête `X-Frame-Id`), sinon via FFmpeg. Le numéro d'image suit le `TrackResult` jusqu'à `reva::HeadsetLink::sendPose`.
 - Avec la caméra du casque (`auto` ou `--casque`), la vue miroir est désactivée.
-- Le casque affiche **exactement le rendu du PC** : la couche jeu de la fenêtre (mêmes sprites, jugements, score, PV, HUD) est redessinée vue de dessus de la feuille dans un FBO (`renderMirror`, zone de 3 x la feuille, ~30 images/s), puis envoyée en JPEG (couleur | alpha côte à côte) sur la connexion des poses. `ScreenMirrorView.cs` la plaque sur la feuille (shader `ReVA/Mirror`). Toute modification du rendu PC apparaît donc aussi dans le casque. Le son reste sur le PC.
+- Le casque affiche **exactement le rendu du PC** : la couche jeu de la fenêtre (mêmes sprites, jugements, score, PV, HUD) est redessinée vue de dessus de la feuille dans un FBO (`renderMirror`, zone de 3 x la feuille, ~30 images/s), puis envoyée en PNG (avec transparence) sur la connexion des poses. `ScreenMirrorView.cs` la plaque sur la feuille avec le shader intégré `Sprites/Default` (un shader maison cassait le rendu stéréo du Quest). Toute modification du rendu PC apparaît donc aussi dans le casque. Le son reste sur le PC.
 - Le repère de la feuille côté PC suit l'orientation choisie (paysage 297×210 ou portrait 210×297) : en portrait, l'axe X de la pose envoyée longe le petit côté, alors que `SheetPoseReceiver` suppose X le long du grand côté.
 
 

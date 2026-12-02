@@ -5,6 +5,8 @@
 
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
+#include <algorithm>
 #include <iostream>
 #include <vector>
 
@@ -66,21 +68,17 @@ namespace reva {
   }
 
   namespace {
-    // Couleur | alpha côte à côte, en JPEG, haut de l'image en premier.
+    // PNG RGBA (transparence comprise), haut de l'image en premier.
     std::string encodeMirror(const cv::Mat& rgbaBottomUp, float wmm, float hmm) {
-      cv::Mat rgba, bgr, alpha, gray3;
+      cv::Mat rgba, bgra;
       cv::flip(rgbaBottomUp, rgba, 0);
-      cv::cvtColor(rgba, bgr, cv::COLOR_RGBA2BGR);
-      cv::extractChannel(rgba, alpha, 3);
-      cv::cvtColor(alpha, gray3, cv::COLOR_GRAY2BGR);
-      cv::Mat both;
-      cv::hconcat(bgr, gray3, both);
-      std::vector<unsigned char> jpg;
-      cv::imencode(".jpg", both, jpg, {cv::IMWRITE_JPEG_QUALITY, 85});
+      cv::cvtColor(rgba, bgra, cv::COLOR_RGBA2BGRA);
+      std::vector<unsigned char> png;
+      cv::imencode(".png", bgra, png, {cv::IMWRITE_PNG_COMPRESSION, 1});
       char head[128];
       std::snprintf(head, sizeof(head), "T %d %d %.4f %.4f %zu\n", rgba.cols, rgba.rows,
-                    wmm / 1000.0, hmm / 1000.0, jpg.size());
-      return std::string(head) + std::string(jpg.begin(), jpg.end());
+                    wmm / 1000.0, hmm / 1000.0, png.size());
+      return std::string(head) + std::string(png.begin(), png.end());
     }
   }
 
@@ -120,7 +118,25 @@ namespace reva {
           hasMirror = false;
         }
         if (sendFrame) msg += encodeMirror(frame, fw, fh);
-        if (!net::sendAll(s, msg.data(), msg.size())) {
+        const auto t0 = std::chrono::steady_clock::now();
+        const bool ok = net::sendAll(s, msg.data(), msg.size());
+        if (std::getenv("REVA_NET_STATS")) {
+          static double sumMs = 0, maxMs = 0, bytes = 0;
+          static int batches = 0, frames = 0;
+          static auto last = std::chrono::steady_clock::now();
+          const double ms = std::chrono::duration<double, std::milli>(
+              std::chrono::steady_clock::now() - t0).count();
+          sumMs += ms; maxMs = std::max(maxMs, ms); bytes += msg.size(); ++batches;
+          frames += sendFrame;
+          const double el = std::chrono::duration<double>(std::chrono::steady_clock::now() - last).count();
+          if (el > 2.0) {
+            std::printf("[net] %.1f lots/s, %.1f images/s, %.0f Ko/s, envoi moy %.1f ms max %.1f ms\n",
+                        batches / el, frames / el, bytes / 1024 / el, sumMs / batches, maxMs);
+            std::fflush(stdout);
+            sumMs = maxMs = bytes = 0; batches = frames = 0; last = std::chrono::steady_clock::now();
+          }
+        }
+        if (!ok) {
           std::cerr << "Casque : connexion perdue" << std::endl;
           break;
         }

@@ -3,7 +3,9 @@
 // (src/rendering/glCube.cpp, renderMirror), ~30 fois par seconde.
 //
 // Placé sous "Sheet/Content" : origine au centre de la feuille, X = droite, Z = haut de
-// la feuille, Y = normale. L'image couvre une zone centrée sur la feuille (taille envoyée).
+// la feuille, Y = normale. L'image (PNG avec transparence) couvre une zone centrée sur
+// la feuille (taille envoyée). Shader intégré Sprites/Default : toujours inclus dans le
+// build et correct en stéréo (un shader maison s'affichait au centre de la vue, étiré).
 
 using UnityEngine;
 
@@ -23,21 +25,21 @@ public class ScreenMirrorView : MonoBehaviour
     public int ReceivedFrames { get; private set; }
 
     // Thread réseau (SheetPoseReceiver) : seule la dernière image compte.
-    public void Post(byte[] jpeg, float widthM, float heightM)
+    public void Post(byte[] png, float widthM, float heightM)
     {
-        lock (frameLock) { pending = jpeg; pendingW = widthM; pendingH = heightM; }
+        lock (frameLock) { pending = png; pendingW = widthM; pendingH = heightM; }
     }
 
     // Thread principal, appelé par SheetPoseReceiver.Update (même feuille masquée).
     public void Pump()
     {
-        byte[] jpeg;
+        byte[] png;
         float w, h;
-        lock (frameLock) { jpeg = pending; w = pendingW; h = pendingH; pending = null; }
-        if (jpeg == null) return;
+        lock (frameLock) { png = pending; w = pendingW; h = pendingH; pending = null; }
+        if (png == null) return;
 
         if (quad == null) Build();
-        if (!tex.LoadImage(jpeg, false)) return;
+        if (!tex.LoadImage(png, false)) return;
         quad.localScale = new Vector3(w, 1f, h);
         quad.localPosition = Vector3.up * lift;
         ReceivedFrames++;
@@ -54,16 +56,14 @@ public class ScreenMirrorView : MonoBehaviour
 
     void Build()
     {
-        tex = new Texture2D(2, 2, TextureFormat.RGB24, false)
+        tex = new Texture2D(2, 2, TextureFormat.RGBA32, false)
         {
             wrapMode = TextureWrapMode.Clamp,
             filterMode = FilterMode.Bilinear,
             name = "Jeu (PC)"
         };
 
-        var shader = Shader.Find("ReVA/Mirror");
-        if (shader == null) Debug.LogError("[ReVA] Shader ReVA/Mirror absent du build");
-        var mat = new Material(shader != null ? shader : Shader.Find("Sprites/Default")) { mainTexture = tex };
+        var mat = new Material(Shader.Find("Sprites/Default")) { mainTexture = tex };
 
         // Carré unité dans le plan de la feuille (X, Z), haut de l'image vers +Z.
         var mesh = new Mesh { name = "Miroir" };

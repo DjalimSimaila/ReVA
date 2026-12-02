@@ -21,9 +21,9 @@ namespace reva {
   //
   // sendMirror() envoie l'image du jeu telle que la fenêtre la dessine, vue de dessus de la
   // feuille (voir glPollMirrorFrame) :
-  //   T <largeur px> <hauteur px> <zone largeur m> <zone hauteur m> <octets>\n<JPEG>
-  // Le JPEG fait 2 x largeur : couleur à gauche, alpha (gris) à droite, haut de l'image =
-  // haut de la feuille. Comme les poses, une image pas encore partie est remplacée.
+  //   T <largeur px> <hauteur px> <zone largeur m> <zone hauteur m> <octets>\n<PNG RGBA>
+  // Haut de l'image = haut de la feuille, fond transparent. Comme les poses, une image
+  // pas encore partie est remplacée par la suivante.
   class HeadsetLink {
     public:
       // address : "ip" ou "ip:port" (port 8081 par défaut)
