@@ -72,6 +72,15 @@ public class HeadsetAudio : MonoBehaviour
         sfx.playOnAwake = false;
         sfx.spatialBlend = 0f;
 
+        // Sans AudioListener dans la scène, Unity ne joue aucun son (la caméra de la scène
+        // est créée par script, elle n'en a pas forcément).
+        if (FindAnyObjectByType<AudioListener>() == null)
+        {
+            var ears = Camera.main != null ? Camera.main.gameObject : gameObject;
+            ears.AddComponent<AudioListener>();
+            Debug.Log($"[ReVA] Son : AudioListener ajouté sur {ears.name}");
+        }
+
         // Retard de la sortie audio : la musique est lancée d'autant plus tôt.
         AudioSettings.GetDSPBufferSize(out int length, out int count);
         int rate = AudioSettings.outputSampleRate > 0 ? AudioSettings.outputSampleRate : 48000;

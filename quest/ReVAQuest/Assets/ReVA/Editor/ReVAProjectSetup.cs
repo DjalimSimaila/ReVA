@@ -160,6 +160,7 @@ public static class ReVAProjectSetup
         tpd.rotationInput = new InputActionProperty(
             new InputAction("Rotation", binding: "<XRHMD>/centerEyeRotation", expectedControlType: "Quaternion"));
         camGo.AddComponent<ARCameraManager>();
+        camGo.AddComponent<AudioListener>();  // sans lui, aucun son n'est joué
 
         var lightGo = new GameObject("Directional Light");
         var light = lightGo.AddComponent<Light>();
