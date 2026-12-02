@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <deque>
 #include <iostream>
@@ -19,6 +20,7 @@
 #include <vector>
 
 #include "game/game.hpp"
+#include "game/lanes.hpp"
 #include "rendering/renderer.hpp"
 #include "pose/tilt.hpp"
 
@@ -93,9 +95,10 @@ const char* spriteFragmentSrc = R"(
 in vec2 vUV;
 uniform sampler2D uTexture;
 uniform vec3 uTint;
+uniform float uAlpha;
 out vec4 FragColor;
 void main() {
-  FragColor = texture(uTexture, vUV) * vec4(uTint, 1.0);
+  FragColor = texture(uTexture, vUV) * vec4(uTint, uAlpha);
 }
 )";
 
@@ -134,7 +137,16 @@ struct SpriteTex {
 };
 
 GLuint spriteProgram = 0, spriteVao = 0, spriteVbo = 0;
-GLint spriteMvpLoc = -1, spriteTintLoc = -1, spriteTextureLoc = -1;
+GLint spriteMvpLoc = -1, spriteTintLoc = -1, spriteTextureLoc = -1, spriteAlphaLoc = -1;
+
+// Vue des notes : temps d'approche (s) ; couloirs jusqu'aux bords de l'image, ou courts
+// (départ 20 mm après le bord de la feuille, ancien rendu). Touche V.
+double viewApproach = 2.0;
+bool viewWide = true;
+const float LANE_MAX = 2000.f;    // longueur maximale d'un couloir (mm)
+// Couleur dominante des flèches Arrow-note/<dir>.png.
+const glm::vec3 DIR_COLOR[4] = {
+    {0.96f, 0.70f, 0.34f}, {0.31f, 0.80f, 0.89f}, {0.78f, 0.35f, 0.68f}, {0.78f, 0.35f, 0.68f}};
 bool rhythmReady = false;
 
 SpriteTex noteTex[4];
@@ -246,6 +258,7 @@ void initSpriteProgram() {
   glDeleteShader(fs);
   spriteMvpLoc = glGetUniformLocation(spriteProgram, "uMVP");
   spriteTintLoc = glGetUniformLocation(spriteProgram, "uTint");
+  spriteAlphaLoc = glGetUniformLocation(spriteProgram, "uAlpha");
   spriteTextureLoc = glGetUniformLocation(spriteProgram, "uTexture");
 
   glGenVertexArrays(1, &spriteVao);
@@ -277,7 +290,7 @@ void makeWhiteTexture() {
 // Sprite centré en (x, y) dans le plan de la feuille, taillé en millimètres.
 // z est l'altitude au-dessus de la feuille ; rotDeg tourne autour de Z.
 void drawSprite(const SpriteTex& tex, float x, float y, float z,
-                float w, float h, float rotDeg, const glm::vec3& tint) {
+                float w, float h, float rotDeg, const glm::vec3& tint, float alpha = 1.f) {
   if (tex.id == 0) return;
 
   glm::mat4 model(1.f);
@@ -288,6 +301,7 @@ void drawSprite(const SpriteTex& tex, float x, float y, float z,
   glm::mat4 mvp = proj * lastModelView * model;
   glUniformMatrix4fv(spriteMvpLoc, 1, GL_FALSE, glm::value_ptr(mvp));
   glUniform3fv(spriteTintLoc, 1, glm::value_ptr(tint));
+  glUniform1f(spriteAlphaLoc, alpha);
   glBindTexture(GL_TEXTURE_2D, tex.id);
   glDrawArrays(GL_TRIANGLES, 0, 6);
 }
@@ -374,6 +388,8 @@ void drawTiltReference() {
 }
 
 // Callback GLFW (fenêtre OpenGL) : taps, état des touches, commandes globales.
+bool captureRequested = false;
+
 void rhythmKeyCallback(GLFWwindow*, int key, int, int action, int) {
   int dir = -1;
   switch (key) {
@@ -401,6 +417,20 @@ void rhythmKeyCallback(GLFWwindow*, int key, int, int action, int) {
   if (key == GLFW_KEY_P) passthroughToggleRequested = true;
   if (key == GLFW_KEY_SPACE) pauseToggleRequested = true;
   if (key == GLFW_KEY_T) tiltPlaneToggleRequested = true;
+  if (key == GLFW_KEY_F12) captureRequested = true;
+}
+
+// Capture de la fenêtre en PNG (F12, ou toutes les REVA_CAPTURE_EVERY secondes).
+void saveFramebuffer(int w, int h) {
+  static int index = 0;
+  cv::Mat rgb(h, w, CV_8UC3), bgr;
+  glPixelStorei(GL_PACK_ALIGNMENT, 1);
+  glReadPixels(0, 0, w, h, GL_RGB, GL_UNSIGNED_BYTE, rgb.data);
+  cv::flip(rgb, rgb, 0);
+  cv::cvtColor(rgb, bgr, cv::COLOR_RGB2BGR);
+  char name[64];
+  std::snprintf(name, sizeof(name), "capture_%03d.png", index++);
+  if (cv::imwrite(name, bgr)) std::cout << "Capture : " << name << std::endl;
 }
 
 // Texte du HUD -> texture RGBA de la taille de la fenêtre (cv::putText : ASCII seul).
@@ -576,10 +606,7 @@ void glRhythmDraw(const reva::RhythmGame& game, const reva::TiltDetector* tilt,
   if (!rhythmReady || !hasPose) return;
 
   // Mise en page en millimètres dans le repère feuille aligné écran. Les bords sont
-  // à ±sheetW_/2 et ±sheetH_/2 : les spawns suivent donc le portrait/paysage.
-  const float MARGIN = 20.f;
-  const float SPAWN_X = sheetW_ * 0.5f + MARGIN;
-  const float SPAWN_Y = sheetH_ * 0.5f + MARGIN;
+  // à ±sheetW_/2 et ±sheetH_/2 : les couloirs suivent donc le portrait/paysage.
   const float halfW = sheetW_ * 0.5f;
   const float halfH = sheetH_ * 0.5f;
   const float NOTE_SIZE = 55.f;
@@ -601,7 +628,8 @@ void glRhythmDraw(const reva::RhythmGame& game, const reva::TiltDetector* tilt,
   glBindVertexArray(spriteVao);
   glEnable(GL_BLEND);
   glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-  // Le jeu est un calque toujours visible : on coupe le test de profondeur.
+  // Le jeu est un calque toujours visible : on coupe le test de profondeur, et on
+  // dessine du plus loin au plus proche.
   glDisable(GL_DEPTH_TEST);
 
   const glm::vec3 white(1.f);
@@ -620,6 +648,39 @@ void glRhythmDraw(const reva::RhythmGame& game, const reva::TiltDetector* tilt,
     }
   }
 
+  // Couloirs : chaque note part du bord de l'IMAGE dans la direction de son côté
+  // (prolongement de l'axe de la feuille), juste hors champ, puis glisse dans le plan
+  // de la feuille jusqu'au centre. Longueurs lissées : la pose qui tremble ne les fait
+  // pas sauter.
+  const glm::mat4 mvp = proj * lastModelView;
+  auto visible = [&](float x, float y) {
+    const glm::vec4 c = mvp * glm::vec4(x, y, 0.f, 1.f);
+    if (c.w <= 0.f) return false;
+    return std::fabs(c.x / c.w) <= 1.f && std::fabs(c.y / c.w) <= 1.f;
+  };
+  static float reach[4] = {0.f, 0.f, 0.f, 0.f};
+  for (int d = 0; d < 4; ++d) {
+    const float edge = reva::laneEdge(d, halfW, halfH);
+    const float target = viewWide
+        ? reva::viewReach(d, edge, 5.f, LANE_MAX, visible) + NOTE_SIZE * 0.6f
+        : edge + 20.f;
+    reach[d] = reach[d] <= 0.f || std::fabs(target - reach[d]) > 400.f
+        ? target : reach[d] + 0.1f * (target - reach[d]);
+  }
+
+  // 0) Rails : points lumineux du bord de la feuille au bord de l'image.
+  if (viewWide) {
+    for (int d = 0; d < 4; ++d) {
+      const float edge = reva::laneEdge(d, halfW, halfH);
+      const reva::Vec2f o = reva::laneOutward(d);
+      for (float dist = edge + 12.f; dist < reach[d]; dist += 18.f) {
+        const float far = (dist - edge) / std::max(1.f, reach[d] - edge);
+        drawSprite(whiteTex, o.x * dist, o.y * dist, 0.3f, 5.f, 5.f, 45.f, DIR_COLOR[d],
+                   0.65f - 0.45f * far);
+      }
+    }
+  }
+
   // 1) Réceptacle central. Choix simple : toujours affiché. Il prend la direction
   //    active (version pressed) ou suit l'angle continu quand rien n'est actif.
   if (activeDir >= 0)
@@ -629,35 +690,27 @@ void glRhythmDraw(const reva::RhythmGame& game, const reva::TiltDetector* tilt,
     drawSprite(judgeTex[0], 0.f, 0.f, Z_JUDGE,
                JUDGE_SIZE, JUDGE_SIZE, spriteAngle, white);
 
-  // 2) Notes : spawn hors du bord correspondant, puis interpolation linéaire
-  //    vers le centre. Elles arrivent au centre exactement à hitTime.
-  const double approach = game.approach() > 0.0 ? game.approach() : 1.5;
-  for (const reva::Note& n : game.notes()) {
+  // 2) Notes, de la plus lointaine à la plus proche. Elles arrivent au centre
+  //    exactement à hitTime, à vitesse constante (par couloir).
+  const double approach = viewApproach > 0.0 ? viewApproach : 1.5;
+  const auto& notes = game.notes();
+  for (auto it = notes.rbegin(); it != notes.rend(); ++it) {
+    const reva::Note& n = *it;
     if (n.judged || n.dir < 0 || n.dir > 3) continue;
-    double progress = 1.0 - (n.hitTime - nowSec) / approach;
-    if (progress < 0.0) continue;
-    if (n.holding) progress = std::min(progress, 1.0);  // la tête attend au centre
-    else if (progress > 1.2) continue;
-
-    float sx = 0.f, sy = 0.f;
-    switch (n.dir) {
-      case 0: sy = SPAWN_Y; break;
-      case 1: sy = -SPAWN_Y; break;
-      case 2: sx = -SPAWN_X; break;
-      case 3: sx = SPAWN_X; break;
-    }
-    const float x = sx * (float)(1.0 - progress);
-    const float y = sy * (float)(1.0 - progress);
+    double remaining = (n.hitTime - nowSec) / approach;
+    if (remaining > 1.0) continue;
+    if (n.holding) remaining = std::max(remaining, 0.0);  // la tête attend au centre
+    else if (remaining < -0.2) continue;
+    // Apparition en fondu au départ du couloir.
+    const float alpha = (float)std::min(1.0, (1.0 - remaining) / 0.08);
+    const float L = reach[n.dir];
+    const reva::Vec2f o = reva::laneOutward(n.dir);
 
     if (n.isHold()) {
-      // Corps + queue, de la tête vers le bord d'où vient la note. Le long de l'axe,
-      // a = distance au centre : 1 au spawn, 0 au centre.
-      const double tailProgress =
-          std::max(0.0, std::min(1.0, 1.0 - (n.endTime - nowSec) / approach));
-      const float spawnDist = std::max(std::fabs(sx), std::fabs(sy));
-      const float ux = sx / spawnDist, uy = sy / spawnDist;
-      const float headD = spawnDist * (float)(1.0 - progress);
-      const float tailD = spawnDist * (float)(1.0 - tailProgress);
+      // Corps + queue, de la tête vers le bord d'où vient la note.
+      const double tailRemaining = std::min(1.0, (n.endTime - nowSec) / approach);
+      const float headD = (float)remaining * L;
+      const float tailD = (float)std::max(remaining, tailRemaining) * L;
       const float len = tailD - headD;
       if (len > 1.f) {
         // Pointe de lnt.png vers le bas (-Y) : on la tourne vers l'extérieur.
@@ -665,21 +718,22 @@ void glRhythmDraw(const reva::RhythmGame& game, const reva::TiltDetector* tilt,
         // Relâchée (délai de grâce) : grisée.
         const glm::vec3 tint = n.releasedAt >= 0.0 ? glm::vec3(0.45f) : white;
         const float BODY_W = 38.f;
-        // La queue n'est visible qu'une fois entrée ; avant, le corps sort du bord.
-        const float tailLen = tailProgress > 0.0
-            ? std::min(len, BODY_W * (float)holdTailTex.h / (float)holdTailTex.w) : 0.f;
+        // La queue n'est visible qu'une fois entrée ; avant, le corps sort de l'image.
+        const float tailLen = tailRemaining < 1.0
+            ? std::min(len, BODY_W * (float)holdTailTex.h / (float)std::max(1, holdTailTex.w))
+            : 0.f;
         const float bodyLen = len - tailLen;
         const float bodyC = headD + bodyLen * 0.5f, tailC = tailD - tailLen * 0.5f;
         if (bodyLen > 0.f)
-          drawSprite(holdBodyTex, ux * bodyC, uy * bodyC, Z_NOTE, BODY_W, bodyLen,
-                     rot[n.dir], tint);
+          drawSprite(holdBodyTex, o.x * bodyC, o.y * bodyC, Z_NOTE, BODY_W, bodyLen,
+                     rot[n.dir], tint, alpha);
         if (tailLen > 0.f)
-          drawSprite(holdTailTex, ux * tailC, uy * tailC, Z_NOTE, BODY_W, tailLen,
-                     rot[n.dir], tint);
+          drawSprite(holdTailTex, o.x * tailC, o.y * tailC, Z_NOTE, BODY_W, tailLen,
+                     rot[n.dir], tint, alpha);
       }
     }
-    drawSprite(noteTex[n.dir], x, y, Z_NOTE,
-               NOTE_SIZE, NOTE_SIZE, 0.f, white);
+    const reva::Vec2f p = reva::lanePoint(n.dir, L, remaining);
+    drawSprite(noteTex[n.dir], p.x, p.y, Z_NOTE, NOTE_SIZE, NOTE_SIZE, 0.f, white, alpha);
   }
 
   // 3) Flèche centrale continue, feedback permanent de l'inclinaison.
@@ -716,6 +770,11 @@ void glRhythmDraw(const reva::RhythmGame& game, const reva::TiltDetector* tilt,
   glEnable(GL_DEPTH_TEST);
   glDisable(GL_BLEND);
   glBindVertexArray(0);
+}
+
+void glRhythmSetView(double approachSec, bool wide) {
+  viewApproach = approachSec;
+  viewWide = wide;
 }
 
 void glRhythmClose() {
@@ -949,6 +1008,18 @@ bool glCubeDraw(bool found, const cv::Mat& rvec, const cv::Mat& tvec) {
   if (hasPose && tiltPlaneEnabled) drawTiltReference();
 
   drawHud(fbW, fbH);
+
+  static const double captureEvery = std::getenv("REVA_CAPTURE_EVERY")
+      ? std::atof(std::getenv("REVA_CAPTURE_EVERY")) : 0.0;
+  static double nextCapture = glfwGetTime() + captureEvery;
+  if (captureEvery > 0.0 && glfwGetTime() >= nextCapture) {
+    nextCapture += captureEvery;
+    captureRequested = true;
+  }
+  if (captureRequested) {
+    captureRequested = false;
+    saveFramebuffer(fbW, fbH);
+  }
 
   glfwSwapBuffers(window); 
   glfwPollEvents();     

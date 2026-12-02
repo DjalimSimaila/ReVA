@@ -49,6 +49,16 @@ namespace reva {
     wake.notify_one();
   }
 
+  void HeadsetLink::sendLine(const std::string& line) {
+    if (!isConnected) return;
+    {
+      std::lock_guard<std::mutex> lock(mtx);
+      lines += line;
+      if (line.empty() || line.back() != '\n') lines += '\n';
+    }
+    wake.notify_one();
+  }
+
   void HeadsetLink::run() {
     using namespace std::chrono_literals;
     bool warned = false;
@@ -66,15 +76,24 @@ namespace reva {
       }
       std::cout << "Casque connecte (" << host << ":" << port << ")" << std::endl;
       warned = false;
+      {
+        // Ce qui attendait vient de l'ancienne connexion : le jeu renvoie tout.
+        std::lock_guard<std::mutex> lock(mtx);
+        lines.clear();
+        hasPending = false;
+      }
       isConnected = true;
+      justConnected = true;
 
       std::string msg;
       while (!stop) {
         {
           std::unique_lock<std::mutex> lock(mtx);
-          wake.wait(lock, [&] { return hasPending || stop.load(); });
+          wake.wait(lock, [&] { return hasPending || !lines.empty() || stop.load(); });
           if (stop) break;
-          msg.swap(pending);
+          msg.swap(lines);
+          lines.clear();
+          if (hasPending) msg += pending;
           hasPending = false;
         }
         if (!net::sendAll(s, msg.data(), msg.size())) {

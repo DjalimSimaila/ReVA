@@ -58,6 +58,9 @@ namespace reva {
       bool hasJudgement() const { return hasJudgement_; }
       Judgement lastJudgement() const { return lastJudgement_; }
       double lastJudgementTime() const { return lastJudgementTime_; }
+      int lastJudgementDir() const { return lastJudgementDir_; }
+      // Nombre total de jugements depuis le début (sert à repérer les nouveaux).
+      int judgedCount() const { return judgedCount_; }
 
       // Fenêtres de timing (secondes).
       static constexpr double perfectWindow = 0.050;
@@ -70,7 +73,7 @@ namespace reva {
       static constexpr double tailLeniency = 1.5;
 
     private:
-      void applyJudgement(Judgement j, double nowSec, bool affectHp = true);
+      void applyJudgement(Judgement j, double nowSec, int dir, bool affectHp = true);
 
       void hit(Note& n, double dt, double nowSec);
 
@@ -89,6 +92,7 @@ namespace reva {
       bool hasJudgement_ = false;
       Judgement lastJudgement_ = Miss;
       double lastJudgementTime_ = -1.0;
+      int lastJudgementDir_ = -1;
   };
 
 }

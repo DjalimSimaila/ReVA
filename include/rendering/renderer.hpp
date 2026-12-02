@@ -50,6 +50,9 @@ bool glRhythmInit();
 void glRhythmDraw(const reva::RhythmGame& game, const reva::TiltDetector* tilt,
                   double nowSec, const std::array<bool, 4>& keyHeld);
 void glRhythmClose();
+// Temps d'approche des notes (s). wide : les notes partent du bord de l'image ; sinon de
+// 20 mm après le bord de la feuille.
+void glRhythmSetView(double approachSec, bool wide);
 
 // Entrées clavier (callback GLFW) : taps en file d'attente + état des touches.
 bool glRhythmPollTap(int* dirOut, bool* pressOut);

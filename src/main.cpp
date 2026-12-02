@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <fstream>
 #include <iostream>
 #include <memory>
@@ -14,6 +15,7 @@
 
 #include "audio/audio.hpp"
 #include "game/game.hpp"
+#include "game/headsetSync.hpp"
 #include "game/mapLoader.hpp"
 #include "game/session.hpp"
 #include "net/headset.hpp"
@@ -148,6 +150,10 @@ int main(int argc, char* argv[]) {
   reva::TrackResult last;
   bool debug = false;
   int seenHits = 0, seenMisses = 0;
+  // Vue des notes : approche plus longue que celle de la map, les couloirs sont longs.
+  double approach = std::max(beatmap.approach, 2.5);
+  bool wideView = true;
+  reva::HeadsetSync headsetSync;
 
   while (true) {
     // 1) Commandes clavier
@@ -162,6 +168,17 @@ int main(int argc, char* argv[]) {
       latency += later ? 0.005 : -0.005;
       std::cout << "Latence compensee : " << latency * 1000.0 << " ms (decalage moyen "
                 << game.meanErrorMs() << " ms)" << std::endl;
+    }
+    // Début/Fin : notes visibles plus tôt (plus lentes) ou plus tard (plus rapides).
+    const bool slower = glPollKey(GLFW_KEY_HOME) || glPollKey(GLFW_KEY_KP_ADD);
+    const bool faster = glPollKey(GLFW_KEY_END) || glPollKey(GLFW_KEY_KP_SUBTRACT);
+    if (slower || faster) {
+      approach = std::min(6.0, std::max(0.75, approach + (slower ? 0.25 : -0.25)));
+      std::cout << "Approche des notes : " << approach << " s" << std::endl;
+    }
+    if (glPollKey(GLFW_KEY_V)) {
+      wideView = !wideView;
+      std::cout << "Notes : " << (wideView ? "depuis les bords de la vue" : "depuis le bord de la feuille") << std::endl;
     }
     if (glPollKey(GLFW_KEY_D)) {
       debug = !debug;
@@ -218,7 +235,30 @@ int main(int argc, char* argv[]) {
     seenHits = hits;
     seenMisses = game.count(reva::Miss);
 
-    // 5) Rendu
+    // 5) Casque : état du jeu, rendu là-bas par RhythmHeadsetView
+    std::array<bool, 4> keys;
+    glRhythmKeyStates(keys);
+    int activeDir = -1;
+    for (int d = 0; d < 4 && activeDir < 0; ++d)
+      if (last.tilt.active(d) || keys[d]) activeDir = d;
+    if (headset) {
+      reva::HeadsetFrame f;
+      f.songTime = session.songTime(now);
+      f.running = session.phase() == Session::Play && session.clock().running(now);
+      f.phase = (int)session.phase();
+      f.countdown = session.phase() == Session::Play ? session.clock().countdown(now) : 0.0;
+      f.approach = approach;
+      f.wideView = wideView;
+      f.tiltDeg = (float)last.tilt.angleDeg();
+      f.activeDir = activeDir;
+      f.sheetW = last.sheet.w;
+      f.sheetH = last.sheet.h;
+      for (const std::string& line : headsetSync.update(game, f, now, headset->takeConnected()))
+        headset->sendLine(line);
+    }
+
+    // 6) Rendu
+    glRhythmSetView(approach, wideView);
     glCubeSetGame(&game, &last.tilt, last.sheet, session.songTime(now));
     glSetHud(hudFor(session, game, last, now));
     if (!glCubeDraw(last.found, last.rvec, last.tvec)) break;

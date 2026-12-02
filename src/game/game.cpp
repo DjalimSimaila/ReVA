@@ -64,6 +64,7 @@ namespace reva {
     hasJudgement_ = false;
     lastJudgement_ = Miss;
     lastJudgementTime_ = -1.0;
+    lastJudgementDir_ = -1;
   }
 
   void RhythmGame::update(double nowSec) {
@@ -76,12 +77,12 @@ namespace reva {
         if (n.releasedAt < 0.0) {
           if (!ended) continue;
           n.judged = true;                        // tenue jusqu'au bout
-          applyJudgement(Perfect, nowSec);
+          applyJudgement(Perfect, nowSec, n.dir);
         } else if (ended || nowSec - n.releasedAt > holdGrace) {
           // Relâchée : près de la fin c'est jugé, trop tôt c'est raté.
           const double early = (n.endTime - n.releasedAt) / tailLeniency;
           n.judged = true;
-          applyJudgement(early > badWindow ? Miss : judgeFor(std::max(0.0, early)), nowSec);
+          applyJudgement(early > badWindow ? Miss : judgeFor(std::max(0.0, early)), nowSec, n.dir);
         }
         if (n.judged) n.holding = false;
         continue;
@@ -95,9 +96,9 @@ namespace reva {
 
       if (nowSec - n.hitTime > badWindow) {
         n.judged = true;
-        applyJudgement(Miss, nowSec);
+        applyJudgement(Miss, nowSec, n.dir);
         // Hold jamais attrapé : la queue est ratée aussi, mais un seul malus de PV.
-        if (n.isHold()) applyJudgement(Miss, nowSec, false);
+        if (n.isHold()) applyJudgement(Miss, nowSec, n.dir, false);
       }
     }
   }
@@ -150,7 +151,7 @@ namespace reva {
   void RhythmGame::hit(Note& n, double dt, double nowSec) {
     if (n.isHold()) n.holding = true;
     else n.judged = true;
-    applyJudgement(judgeFor(dt), nowSec);
+    applyJudgement(judgeFor(dt), nowSec, n.dir);
   }
 
   void RhythmGame::release(int dir, double nowSec) {
@@ -175,7 +176,7 @@ namespace reva {
     return true;
   }
 
-  void RhythmGame::applyJudgement(Judgement j, double nowSec, bool affectHp) {
+  void RhythmGame::applyJudgement(Judgement j, double nowSec, int dir, bool affectHp) {
     counts_[j]++;
     judgedCount_++;
     score_ += baseScore(j);
@@ -192,6 +193,7 @@ namespace reva {
 
     lastJudgement_ = j;
     lastJudgementTime_ = nowSec;
+    lastJudgementDir_ = dir;
     hasJudgement_ = true;
   }
 

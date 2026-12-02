@@ -2,6 +2,7 @@
 // l'objet "Sheet" dans le monde, par-dessus le passthrough.
 //
 // Message (une ligne) : P <frameId> <trouvée 0/1> <R 3x3, ligne par ligne> <t en m>
+// Les autres lignes (M, N, J, G : état du jeu de rythme) vont à RhythmHeadsetView.
 // R, t : repère feuille -> repère caméra, convention OpenCV (X droite, Y bas, Z devant).
 //
 // Repère de "Sheet" : X = grand côté de la feuille, Z = normale (vers la caméra), Y = -Y OpenCV.
@@ -30,6 +31,9 @@ public class SheetPoseReceiver : MonoBehaviour
     [Tooltip("Lissage de la pose : 0 = aucun, 0.9 = très lissé (plus de retard)")]
     [Range(0f, 0.95f)] public float smoothing = 0.5f;
 
+    [Tooltip("Jeu de rythme affiché sur la feuille (créé sous Sheet/Content si vide)")]
+    public RhythmHeadsetView rhythm;
+
     [Header("Statut (optionnel)")]
     public TextMesh statusText;
 
@@ -50,6 +54,13 @@ public class SheetPoseReceiver : MonoBehaviour
 
     void Start()
     {
+        if (rhythm == null && sheet != null)
+        {
+            var content = sheet.Find("Content");
+            var go = new GameObject("Rhythm");
+            go.transform.SetParent(content != null ? content : sheet, false);
+            rhythm = go.AddComponent<RhythmHeadsetView>();
+        }
         if (sheet != null) sheet.gameObject.SetActive(false);
         running = true;
         listener = new TcpListener(IPAddress.Any, port);
@@ -75,8 +86,11 @@ public class SheetPoseReceiver : MonoBehaviour
                 using var reader = new StreamReader(client.GetStream());
                 string line;
                 while (running && (line = reader.ReadLine()) != null)
-                    if (TryParse(line, out var msg))
+                {
+                    if (line.Length > 0 && line[0] != 'P') rhythm?.Post(line);
+                    else if (TryParse(line, out var msg))
                         lock (msgLock) { latest = msg; hasNew = true; }
+                }
             }
             catch (Exception) { }
             finally
@@ -110,6 +124,8 @@ public class SheetPoseReceiver : MonoBehaviour
 
     void Update()
     {
+        if (rhythm != null) rhythm.Pump();
+
         PoseMsg msg = default;
         bool got;
         lock (msgLock) { got = hasNew; if (got) { msg = latest; hasNew = false; } }

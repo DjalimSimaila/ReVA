@@ -18,6 +18,8 @@ namespace reva {
   // OpenCV). frameId est celui reçu dans le flux caméra (X-Frame-Id) : le casque retrouve
   // ainsi où il était au moment de la prise de vue.
   // L'envoi tourne dans un thread : sendPose() ne bloque jamais la boucle principale.
+  // sendLine() ajoute des lignes du jeu (voir game/headsetSync.hpp) : elles partent
+  // toutes, dans l'ordre, alors qu'une pose pas encore partie est remplacée par la suivante.
   class HeadsetLink {
     public:
       // address : "ip" ou "ip:port" (port 8081 par défaut)
@@ -29,7 +31,10 @@ namespace reva {
 
       // rvec/tvec : sortie de solvePnP, tvec en mm (unités de a4ObjectPoints)
       void sendPose(long frameId, bool found, const cv::Mat& rvec, const cv::Mat& tvec);
+      void sendLine(const std::string& line);
       bool connected() const { return isConnected; }
+      // Vrai une fois après chaque (re)connexion : il faut renvoyer l'état complet.
+      bool takeConnected() { return justConnected.exchange(false); }
 
     private:
       void run();
@@ -40,8 +45,10 @@ namespace reva {
       std::thread worker;
       std::mutex mtx;
       std::condition_variable wake;
-      std::string pending;  // dernier message pas encore envoyé
+      std::string pending;  // dernière pose pas encore envoyée
       bool hasPending = false;
+      std::string lines;    // lignes du jeu en attente, dans l'ordre
+      std::atomic<bool> justConnected{false};
       std::atomic<bool> stop{false};
       std::atomic<bool> isConnected{false};
   };

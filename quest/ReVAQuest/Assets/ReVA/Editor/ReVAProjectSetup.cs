@@ -188,6 +188,7 @@ public static class ReVAProjectSetup
 
         var cubeMat = MakeMaterial("Cube", "Standard", new Color(0.2f, 0.5f, 1f));
         var edgeMat = MakeMaterial("SheetOutline", "Unlit/Color", new Color(1f, 0.85f, 0f));
+        // Cube et contour : affichés jusqu'à ce que le PC envoie la map du jeu.
         Box("Cube", content, new Vector3(0f, 0.05f, 0f), Vector3.one * 0.1f, cubeMat);
         // Contour de la feuille : sert à juger l'alignement avec la vraie feuille
         const float e = 0.004f;
@@ -196,6 +197,14 @@ public static class ReVAProjectSetup
         Box("Edge +X", content, new Vector3(SheetW / 2, 0.001f, 0f), new Vector3(e, e / 2, SheetH), edgeMat);
         Box("Edge -X", content, new Vector3(-SheetW / 2, 0.001f, 0f), new Vector3(e, e / 2, SheetH), edgeMat);
 
+        // Jeu de rythme (voir RhythmHeadsetView) : matériaux en assets pour que les
+        // shaders soient inclus dans le build.
+        var rhythmGo = new GameObject("Rhythm");
+        rhythmGo.transform.SetParent(content, false);
+        var rhythm = rhythmGo.AddComponent<RhythmHeadsetView>();
+        rhythm.noteMaterial = MakeMaterial("RhythmNote", "Unlit/Color", Color.white);
+        rhythm.lineMaterial = MakeMaterial("RhythmLine", "Sprites/Default", Color.white);
+
         var reva = new GameObject("ReVA");
         var streamer = reva.AddComponent<QuestCameraStreamer>();
         streamer.head = camGo.transform;
@@ -203,6 +212,7 @@ public static class ReVAProjectSetup
         receiver.cameraStreamer = streamer;
         receiver.sheet = sheet;
         receiver.statusText = tm;
+        receiver.rhythm = rhythm;
 
         EditorSceneManager.SaveScene(scene, ScenePath);
         EditorBuildSettings.scenes = new[] { new EditorBuildSettingsScene(ScenePath, true) };
