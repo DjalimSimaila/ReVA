@@ -21,6 +21,9 @@
             glfw
             glm
             nlohmann_json
+            miniaudio
+            libpulseaudio # sortie son de miniaudio (PipeWire/PulseAudio), via dlopen
+            alsa-lib
             libglvnd
             libGLU
             libx11

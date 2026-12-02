@@ -68,14 +68,18 @@ navigateur du PC.
 
 ```bash
 cd build-win
-./CoursOpenCv.exe http://127.0.0.1:8080/ auto 127.0.0.1
+./CoursOpenCv.exe http://127.0.0.1:8080/ auto --casque 127.0.0.1
 ```
 
 - `auto` : la calibration est demandée au casque et enregistrée dans `quest_camera.yaml`.
+- `--casque` : adresse de l'app Quest qui reçoit la pose (port 8081 par défaut). La map et
+  la latence restent les 3ᵉ et 4ᵉ arguments (voir le README principal).
+- Avec la caméra du casque, la vue miroir du jeu est désactivée : l'image est vue à la
+  première personne et la pose envoyée est celle de la vraie caméra.
 - La console affiche `Casque connecte (127.0.0.1:8081)`.
 - Dès que la feuille est détectée, le texte disparaît et un cube bleu apparaît sur la
   feuille, entouré d'un cadre jaune qui doit coïncider avec les bords de la vraie feuille.
-- La fenêtre OpenCV du PC continue d'afficher la détection, utile pour le debug.
+- La fenêtre du jeu sur le PC continue d'afficher la détection ; `D` ouvre les fenêtres de debug OpenCV.
 
 > Après avoir débranché le câble, refaire `quest/build.sh forward` pour relier les ports.
 
@@ -84,7 +88,7 @@ cd build-win
 PC et casque sur le même réseau. Utiliser l'IP affichée dans le casque :
 
 ```bash
-./CoursOpenCv.exe http://192.168.1.42:8080/ auto 192.168.1.42
+./CoursOpenCv.exe http://192.168.1.42:8080/ auto --casque 192.168.1.42
 ```
 
 ## Ajouter la 3D du jeu
@@ -109,7 +113,7 @@ Ouvrir `quest/ReVAQuest` dans Unity Hub (*Add → Add project from disk*), scèn
   d'après sa position sur le casque : le Quest expose aussi une caméra « avatar »
   virtuelle qu'il ne faut pas prendre.
 - *Width/Height* : 1280×960 (les caméras du Quest 3 ne proposent que 1280×960,
-  1280×1280 et 1728×1728). Le PC réduit ensuite l'image en 320×240 (`REDUCTIONFACTOR`)
+  1280×1280 et 1728×1728). Le PC réduit ensuite l'image à 640 px de grand côté, soit 640×480 (`maxWorkingSide`)
   et met K à l'échelle automatiquement.
 - *Capture Latency* : retard de la caméra (0,03 s par défaut). Si la 3D **glisse
   quand on tourne la tête** puis revient en place, augmenter cette valeur par pas de 0,01 s.

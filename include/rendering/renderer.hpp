@@ -1,0 +1,62 @@
+#ifndef RENDERER_HPP
+#define RENDERER_HPP
+
+#include <GL/glew.h>
+#include <array>
+#include <opencv2/core.hpp>
+#include <string>
+#include <vector>
+
+#include "pose/pose.hpp"
+
+namespace reva {
+  class RhythmGame;
+  class TiltDetector;
+}
+
+bool glCubeInit(const CameraParams& cam, cv::Size size);
+bool glCubeDraw(bool found, const cv::Mat& rvec, const cv::Mat& tvec);
+void glCubeClose();
+
+// Passthrough : affiche le frame BGR de la caméra en fond de la scène 3D.
+// La conversion RGB + retournement vertical et l'upload sont faits dans glCube.cpp.
+void glCubeSetBackground(const cv::Mat& bgrFrame);
+void glCubeToggleBackground();
+bool glCubeBackgroundEnabled();
+
+// Commandes globales lues dans le callback GLFW (fenêtre OpenGL).
+bool glPollPassthroughToggle();  // touche P
+bool glPollPauseToggle();        // touche Espace
+bool glPollTiltPlaneToggle();    // touche T
+
+// Autre touche (code GLFW) pressée depuis le dernier appel.
+bool glPollKey(int key);
+
+// Lignes de texte (ASCII) centrées par-dessus la scène ; vide = rien.
+void glSetHud(const std::vector<std::string>& lines);
+
+// Affiche/masque le plan de référence du tilt et les axes de la feuille.
+void glCubeToggleTiltPlane();
+bool glCubeTiltPlaneEnabled();
+
+// Jeu de rythme : le pointeur, les dimensions courantes de la feuille et l'horloge
+// sont fournis par main à chaque frame. glCubeDraw dessine le jeu après la feuille,
+// avant le swap des buffers. tilt oriente la flèche centrale et l'état "pressed".
+void glCubeSetGame(const reva::RhythmGame* game, const reva::TiltDetector* tilt,
+                   const SheetFrame& sheet, double nowSec);
+
+// Rendu du jeu (sprites texturés dans le plan de la feuille).
+bool glRhythmInit();
+void glRhythmDraw(const reva::RhythmGame& game, const reva::TiltDetector* tilt,
+                  double nowSec, const std::array<bool, 4>& keyHeld);
+void glRhythmClose();
+
+// Entrées clavier (callback GLFW) : taps en file d'attente + état des touches.
+bool glRhythmPollTap(int* dirOut, bool* pressOut);
+bool glRhythmPollReset();
+void glRhythmKeyStates(std::array<bool, 4>& out);
+
+// Charge un PNG en texture RGBA (retournement vertical inclus). faux si échec.
+bool glTexLoad(const std::string& pngPath, GLuint* texOut, int* wOut, int* hOut);
+
+#endif // RENDERER_HPP
