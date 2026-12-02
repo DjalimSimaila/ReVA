@@ -143,6 +143,8 @@ GLint spriteMvpLoc = -1, spriteTintLoc = -1, spriteTextureLoc = -1, spriteAlphaL
 // (départ 20 mm après le bord de la feuille, ancien rendu). Touche V.
 double viewApproach = 2.0;
 bool viewWide = true;
+// Projection x vue des sprites du jeu : la caméra (fenêtre) ou la vue de dessus (miroir).
+glm::mat4 drawVP(1.f);
 const float LANE_MAX = 2000.f;    // longueur maximale d'un couloir (mm)
 // Couleur dominante des flèches Arrow-note/<dir>.png.
 const glm::vec3 DIR_COLOR[4] = {
@@ -298,7 +300,7 @@ void drawSprite(const SpriteTex& tex, float x, float y, float z,
   model = glm::rotate(model, glm::radians(rotDeg), glm::vec3(0.f, 0.f, 1.f));
   model = glm::scale(model, glm::vec3(w, h, 1.f));
 
-  glm::mat4 mvp = proj * lastModelView * model;
+  glm::mat4 mvp = drawVP * model;
   glUniformMatrix4fv(spriteMvpLoc, 1, GL_FALSE, glm::value_ptr(mvp));
   glUniform3fv(spriteTintLoc, 1, glm::value_ptr(tint));
   glUniform1f(spriteAlphaLoc, alpha);
@@ -472,6 +474,7 @@ void drawHud(int w, int h) {
   glBindTexture(GL_TEXTURE_2D, hudTex.id);
   glUniform1i(spriteTextureLoc, 0);
   glUniform3f(spriteTintLoc, 1.f, 1.f, 1.f);
+  glUniform1f(spriteAlphaLoc, 1.f);
   const glm::mat4 full = glm::scale(glm::mat4(1.f), glm::vec3(2.f, 2.f, 1.f));
   glUniformMatrix4fv(spriteMvpLoc, 1, GL_FALSE, glm::value_ptr(full));
   glEnable(GL_BLEND);
@@ -601,10 +604,10 @@ bool glRhythmInit() {
   return ok;
 }
 
-void glRhythmDraw(const reva::RhythmGame& game, const reva::TiltDetector* tilt,
-                  double nowSec, const std::array<bool, 4>& keys) {
-  if (!rhythmReady || !hasPose) return;
-
+// Couche jeu (sprites dans le repère feuille), vue à travers drawVP. reach : longueur
+// lissée des couloirs, propre à chaque vue (fenêtre ou miroir du casque).
+static void drawRhythmLayer(const reva::RhythmGame& game, const reva::TiltDetector* tilt,
+                     double nowSec, const std::array<bool, 4>& keys, float reach[4]) {
   // Mise en page en millimètres dans le repère feuille aligné écran. Les bords sont
   // à ±sheetW_/2 et ±sheetH_/2 : les couloirs suivent donc le portrait/paysage.
   const float halfW = sheetW_ * 0.5f;
@@ -652,13 +655,12 @@ void glRhythmDraw(const reva::RhythmGame& game, const reva::TiltDetector* tilt,
   // (prolongement de l'axe de la feuille), juste hors champ, puis glisse dans le plan
   // de la feuille jusqu'au centre. Longueurs lissées : la pose qui tremble ne les fait
   // pas sauter.
-  const glm::mat4 mvp = proj * lastModelView;
+  const glm::mat4 mvp = drawVP;
   auto visible = [&](float x, float y) {
     const glm::vec4 c = mvp * glm::vec4(x, y, 0.f, 1.f);
     if (c.w <= 0.f) return false;
     return std::fabs(c.x / c.w) <= 1.f && std::fabs(c.y / c.w) <= 1.f;
   };
-  static float reach[4] = {0.f, 0.f, 0.f, 0.f};
   for (int d = 0; d < 4; ++d) {
     const float edge = reva::laneEdge(d, halfW, halfH);
     const float target = viewWide
@@ -770,6 +772,81 @@ void glRhythmDraw(const reva::RhythmGame& game, const reva::TiltDetector* tilt,
   glEnable(GL_DEPTH_TEST);
   glDisable(GL_BLEND);
   glBindVertexArray(0);
+}
+
+void glRhythmDraw(const reva::RhythmGame& game, const reva::TiltDetector* tilt,
+                  double nowSec, const std::array<bool, 4>& keys) {
+  if (!rhythmReady || !hasPose) return;
+  static float screenReach[4] = {0.f, 0.f, 0.f, 0.f};
+  drawVP = proj * lastModelView;
+  drawRhythmLayer(game, tilt, nowSec, keys, screenReach);
+}
+
+// --- Miroir pour le casque -------------------------------------------------------
+// La couche jeu de la fenêtre (mêmes sprites, même HUD) est redessinée vue de dessus,
+// dans une zone de MIRROR_SPAN fois la feuille, puis relue en RGBA. Le casque la plaque
+// sur la feuille : il affiche exactement ce que montre l'écran.
+namespace {
+  const float MIRROR_SPAN = 3.f;       // zone = 3 x la feuille (notes depuis ses bords)
+  const float MIRROR_PX_PER_MM = 1.f;
+  const double MIRROR_PERIOD = 1.0 / 30.0;
+  bool mirrorEnabled = false;
+  GLuint mirrorFbo = 0, mirrorTex = 0;
+  int mirrorW = 0, mirrorH = 0;
+  double mirrorLast = -1.0;
+  MirrorFrame mirrorOut;
+  bool mirrorReady = false;
+}
+
+void glSetMirror(bool enabled) { mirrorEnabled = enabled; }
+
+bool glPollMirrorFrame(MirrorFrame& out) {
+  if (!mirrorReady) return false;
+  out = mirrorOut;
+  mirrorReady = false;
+  return true;
+}
+
+static void renderMirror(int winW, int winH) {
+  const double now = glfwGetTime();
+  if (now - mirrorLast < MIRROR_PERIOD) return;
+  mirrorLast = now;
+
+  const float regionW = sheetW_ * MIRROR_SPAN, regionH = sheetH_ * MIRROR_SPAN;
+  const int w = std::max(16, (int)std::lround(regionW * MIRROR_PX_PER_MM));
+  const int h = std::max(16, (int)std::lround(regionH * MIRROR_PX_PER_MM));
+  if (!mirrorFbo || w != mirrorW || h != mirrorH) {
+    if (!mirrorFbo) glGenFramebuffers(1, &mirrorFbo);
+    if (!mirrorTex) glGenTextures(1, &mirrorTex);
+    glBindTexture(GL_TEXTURE_2D, mirrorTex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glBindFramebuffer(GL_FRAMEBUFFER, mirrorFbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, mirrorTex, 0);
+    mirrorW = w;
+    mirrorH = h;
+  }
+  glBindFramebuffer(GL_FRAMEBUFFER, mirrorFbo);
+  glViewport(0, 0, w, h);
+  glClearColor(0.f, 0.f, 0.f, 0.f);  // transparent : le casque voit la vraie feuille
+  glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+  static float mirrorReach[4] = {0.f, 0.f, 0.f, 0.f};
+  drawVP = glm::ortho(-regionW / 2, regionW / 2, -regionH / 2, regionH / 2, -100.f, 100.f);
+  std::array<bool, 4> keys;
+  glRhythmKeyStates(keys);
+  drawRhythmLayer(*gamePtr, tiltPtr, gameNow, keys, mirrorReach);
+  drawHud(winW, winH);
+
+  mirrorOut.rgba.create(h, w, CV_8UC4);
+  glPixelStorei(GL_PACK_ALIGNMENT, 1);
+  glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, mirrorOut.rgba.data);  // bas en haut
+  mirrorOut.regionW = regionW;
+  mirrorOut.regionH = regionH;
+  mirrorReady = true;
+
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
 
 void glRhythmSetView(double approachSec, bool wide) {
@@ -1008,6 +1085,11 @@ bool glCubeDraw(bool found, const cv::Mat& rvec, const cv::Mat& tvec) {
   if (hasPose && tiltPlaneEnabled) drawTiltReference();
 
   drawHud(fbW, fbH);
+
+  if (mirrorEnabled && gamePtr && rhythmReady) {
+    renderMirror(fbW, fbH);
+    glViewport(0, 0, fbW, fbH);
+  }
 
   static const double captureEvery = std::getenv("REVA_CAPTURE_EVERY")
       ? std::atof(std::getenv("REVA_CAPTURE_EVERY")) : 0.0;

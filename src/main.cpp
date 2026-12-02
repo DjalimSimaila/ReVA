@@ -15,7 +15,6 @@
 
 #include "audio/audio.hpp"
 #include "game/game.hpp"
-#include "game/headsetSync.hpp"
 #include "game/mapLoader.hpp"
 #include "game/session.hpp"
 #include "net/headset.hpp"
@@ -131,6 +130,7 @@ int main(int argc, char* argv[]) {
   reva::VisionProcessor vision(source, camPath, !firstPerson);
   const CameraParams& cam = vision.getCameraParams();
   if (!glCubeInit(cam, vision.getFrameSize())) return 1;
+  glSetMirror(headset != nullptr);
   if (!glRhythmInit()) {
     std::cerr << "Impossible de charger les textures du jeu (../assets)." << std::endl;
     glCubeClose();
@@ -153,7 +153,6 @@ int main(int argc, char* argv[]) {
   // Vue des notes : approche plus longue que celle de la map, les couloirs sont longs.
   double approach = std::max(beatmap.approach, 2.5);
   bool wideView = true;
-  reva::HeadsetSync headsetSync;
 
   while (true) {
     // 1) Commandes clavier
@@ -235,29 +234,12 @@ int main(int argc, char* argv[]) {
     seenHits = hits;
     seenMisses = game.count(reva::Miss);
 
-    // 5) Casque : état du jeu, rendu là-bas par RhythmHeadsetView
-    std::array<bool, 4> keys;
-    glRhythmKeyStates(keys);
-    int activeDir = -1;
-    for (int d = 0; d < 4 && activeDir < 0; ++d)
-      if (last.tilt.active(d) || keys[d]) activeDir = d;
-    if (headset) {
-      reva::HeadsetFrame f;
-      f.songTime = session.songTime(now);
-      f.running = session.phase() == Session::Play && session.clock().running(now);
-      f.phase = (int)session.phase();
-      f.countdown = session.phase() == Session::Play ? session.clock().countdown(now) : 0.0;
-      f.approach = approach;
-      f.wideView = wideView;
-      f.tiltDeg = (float)last.tilt.angleDeg();
-      f.activeDir = activeDir;
-      f.sheetW = last.sheet.w;
-      f.sheetH = last.sheet.h;
-      for (const std::string& line : headsetSync.update(game, f, now, headset->takeConnected()))
-        headset->sendLine(line);
-    }
+    // 5) Casque : il reçoit l'image du jeu dessinée par la fenêtre (miroir)
+    MirrorFrame mirror;
+    if (headset && glPollMirrorFrame(mirror))
+      headset->sendMirror(mirror.rgba, mirror.regionW, mirror.regionH);
 
-    // 6) Rendu
+    // 6) Rendu (et image miroir pour le casque, relue à la prochaine boucle)
     glRhythmSetView(approach, wideView);
     glCubeSetGame(&game, &last.tilt, last.sheet, session.songTime(now));
     glSetHud(hudFor(session, game, last, now));

@@ -18,8 +18,12 @@ namespace reva {
   // OpenCV). frameId est celui reçu dans le flux caméra (X-Frame-Id) : le casque retrouve
   // ainsi où il était au moment de la prise de vue.
   // L'envoi tourne dans un thread : sendPose() ne bloque jamais la boucle principale.
-  // sendLine() ajoute des lignes du jeu (voir game/headsetSync.hpp) : elles partent
-  // toutes, dans l'ordre, alors qu'une pose pas encore partie est remplacée par la suivante.
+  //
+  // sendMirror() envoie l'image du jeu telle que la fenêtre la dessine, vue de dessus de la
+  // feuille (voir glPollMirrorFrame) :
+  //   T <largeur px> <hauteur px> <zone largeur m> <zone hauteur m> <octets>\n<JPEG>
+  // Le JPEG fait 2 x largeur : couleur à gauche, alpha (gris) à droite, haut de l'image =
+  // haut de la feuille. Comme les poses, une image pas encore partie est remplacée.
   class HeadsetLink {
     public:
       // address : "ip" ou "ip:port" (port 8081 par défaut)
@@ -31,10 +35,9 @@ namespace reva {
 
       // rvec/tvec : sortie de solvePnP, tvec en mm (unités de a4ObjectPoints)
       void sendPose(long frameId, bool found, const cv::Mat& rvec, const cv::Mat& tvec);
-      void sendLine(const std::string& line);
+      // rgba : de bas en haut (glReadPixels) ; region en mm. Encodé dans le thread d'envoi.
+      void sendMirror(const cv::Mat& rgba, float regionWmm, float regionHmm);
       bool connected() const { return isConnected; }
-      // Vrai une fois après chaque (re)connexion : il faut renvoyer l'état complet.
-      bool takeConnected() { return justConnected.exchange(false); }
 
     private:
       void run();
@@ -47,8 +50,9 @@ namespace reva {
       std::condition_variable wake;
       std::string pending;  // dernière pose pas encore envoyée
       bool hasPending = false;
-      std::string lines;    // lignes du jeu en attente, dans l'ordre
-      std::atomic<bool> justConnected{false};
+      cv::Mat mirror;       // dernière image du jeu pas encore envoyée
+      float mirrorW = 0.f, mirrorH = 0.f;
+      bool hasMirror = false;
       std::atomic<bool> stop{false};
       std::atomic<bool> isConnected{false};
   };

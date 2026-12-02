@@ -41,7 +41,7 @@ target_include_directories(CoursOpenCv PUBLIC include ${OpenCV_INCLUDE_DIRS} ${G
 # Tests de la logique (tilt, pose, horloge, partie) : ni caméra ni fenêtre.
 enable_testing()
 add_executable(reva_tests tests/tests.cpp
-  src/game/game.cpp src/game/session.cpp src/game/lanes.cpp src/game/headsetSync.cpp
+  src/game/game.cpp src/game/session.cpp src/game/lanes.cpp
   src/pose/pose.cpp src/pose/tilt.cpp)
 target_include_directories(reva_tests PRIVATE include ${OpenCV_INCLUDE_DIRS})
 target_link_libraries(reva_tests ${OpenCV_LIBS})

@@ -6,6 +6,10 @@
 #include <chrono>
 #include <cstdio>
 #include <iostream>
+#include <vector>
+
+#include <opencv2/imgcodecs.hpp>
+#include <opencv2/imgproc.hpp>
 
 namespace reva {
 
@@ -49,14 +53,35 @@ namespace reva {
     wake.notify_one();
   }
 
-  void HeadsetLink::sendLine(const std::string& line) {
-    if (!isConnected) return;
+  void HeadsetLink::sendMirror(const cv::Mat& rgba, float regionWmm, float regionHmm) {
+    if (!isConnected || rgba.empty()) return;
     {
       std::lock_guard<std::mutex> lock(mtx);
-      lines += line;
-      if (line.empty() || line.back() != '\n') lines += '\n';
+      rgba.copyTo(mirror);
+      mirrorW = regionWmm;
+      mirrorH = regionHmm;
+      hasMirror = true;
     }
     wake.notify_one();
+  }
+
+  namespace {
+    // Couleur | alpha côte à côte, en JPEG, haut de l'image en premier.
+    std::string encodeMirror(const cv::Mat& rgbaBottomUp, float wmm, float hmm) {
+      cv::Mat rgba, bgr, alpha, gray3;
+      cv::flip(rgbaBottomUp, rgba, 0);
+      cv::cvtColor(rgba, bgr, cv::COLOR_RGBA2BGR);
+      cv::extractChannel(rgba, alpha, 3);
+      cv::cvtColor(alpha, gray3, cv::COLOR_GRAY2BGR);
+      cv::Mat both;
+      cv::hconcat(bgr, gray3, both);
+      std::vector<unsigned char> jpg;
+      cv::imencode(".jpg", both, jpg, {cv::IMWRITE_JPEG_QUALITY, 85});
+      char head[128];
+      std::snprintf(head, sizeof(head), "T %d %d %.4f %.4f %zu\n", rgba.cols, rgba.rows,
+                    wmm / 1000.0, hmm / 1000.0, jpg.size());
+      return std::string(head) + std::string(jpg.begin(), jpg.end());
+    }
   }
 
   void HeadsetLink::run() {
@@ -76,26 +101,25 @@ namespace reva {
       }
       std::cout << "Casque connecte (" << host << ":" << port << ")" << std::endl;
       warned = false;
-      {
-        // Ce qui attendait vient de l'ancienne connexion : le jeu renvoie tout.
-        std::lock_guard<std::mutex> lock(mtx);
-        lines.clear();
-        hasPending = false;
-      }
       isConnected = true;
-      justConnected = true;
 
       std::string msg;
+      cv::Mat frame;
+      float fw = 0.f, fh = 0.f;
+      bool sendFrame = false;
       while (!stop) {
         {
           std::unique_lock<std::mutex> lock(mtx);
-          wake.wait(lock, [&] { return hasPending || !lines.empty() || stop.load(); });
+          wake.wait(lock, [&] { return hasPending || hasMirror || stop.load(); });
           if (stop) break;
-          msg.swap(lines);
-          lines.clear();
-          if (hasPending) msg += pending;
+          msg.clear();
+          if (hasPending) msg = pending;
           hasPending = false;
+          if (hasMirror) frame = mirror.clone(), fw = mirrorW, fh = mirrorH;
+          sendFrame = hasMirror;
+          hasMirror = false;
         }
+        if (sendFrame) msg += encodeMirror(frame, fw, fh);
         if (!net::sendAll(s, msg.data(), msg.size())) {
           std::cerr << "Casque : connexion perdue" << std::endl;
           break;

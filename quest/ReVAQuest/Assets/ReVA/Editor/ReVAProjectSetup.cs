@@ -197,13 +197,10 @@ public static class ReVAProjectSetup
         Box("Edge +X", content, new Vector3(SheetW / 2, 0.001f, 0f), new Vector3(e, e / 2, SheetH), edgeMat);
         Box("Edge -X", content, new Vector3(-SheetW / 2, 0.001f, 0f), new Vector3(e, e / 2, SheetH), edgeMat);
 
-        // Jeu de rythme (voir RhythmHeadsetView) : matériaux en assets pour que les
-        // shaders soient inclus dans le build.
-        var rhythmGo = new GameObject("Rhythm");
-        rhythmGo.transform.SetParent(content, false);
-        var rhythm = rhythmGo.AddComponent<RhythmHeadsetView>();
-        rhythm.noteMaterial = MakeMaterial("RhythmNote", "Unlit/Color", Color.white);
-        rhythm.lineMaterial = MakeMaterial("RhythmLine", "Sprites/Default", Color.white);
+        // Image du jeu envoyée par le PC (voir ScreenMirrorView)
+        var mirrorGo = new GameObject("Mirror");
+        mirrorGo.transform.SetParent(content, false);
+        var mirror = mirrorGo.AddComponent<ScreenMirrorView>();
 
         var reva = new GameObject("ReVA");
         var streamer = reva.AddComponent<QuestCameraStreamer>();
@@ -212,7 +209,7 @@ public static class ReVAProjectSetup
         receiver.cameraStreamer = streamer;
         receiver.sheet = sheet;
         receiver.statusText = tm;
-        receiver.rhythm = rhythm;
+        receiver.mirror = mirror;
 
         EditorSceneManager.SaveScene(scene, ScenePath);
         EditorBuildSettings.scenes = new[] { new EditorBuildSettingsScene(ScenePath, true) };

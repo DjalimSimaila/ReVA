@@ -141,7 +141,7 @@ Une seule flèche au centre de la feuille s’oriente en continu selon l’incli
 - Deux modes (touche `H`, qui relance la map) :
   - **Position** (par défaut) : il suffit d’être penché du bon côté quand la note arrive (Perfect). Rester penché valide toutes les notes de ce côté. Arriver dans la direction après la note est jugé sur le retard (fenêtres ci-dessous), au-delà de 200 ms c’est un Miss.
   - **Tap + retour** : il faut entrer dans la direction au bon moment (fenêtres dans les deux sens), puis revenir sous 6° pour pouvoir rejouer la même direction.
-- Les notes partent du **bord de l'image** : chaque couloir prolonge l'axe de la feuille dans le plan de la feuille jusqu'à sortir du champ (`viewReach`, `game/lanes.hpp`), puis la note glisse jusqu'au centre, avec des rails pointillés pour la guider. Touche `V` : ancien rendu, départ à 20 mm du bord de la feuille. Le casque fait la même chose avec son propre champ de vision.
+- Les notes partent du **bord de l'image** : chaque couloir prolonge l'axe de la feuille dans le plan de la feuille jusqu'à sortir du champ (`viewReach`, `game/lanes.hpp`), puis la note glisse jusqu'au centre, avec des rails pointillés pour la guider. Touche `V` : ancien rendu, départ à 20 mm du bord de la feuille. Dans l'image envoyée au casque, les notes partent du bord de la zone miroir (3 x la feuille).
 - Fenêtres osu : Perfect ±50 ms, Great ±100 ms, Good ±150 ms, Bad ±200 ms, Miss au-delà.
 - Score 300/200/100/50, combo, accuracy, barre de PV (hit +1/+2, miss −8, échec à 0). Jugements `mania-hit*`, score en chiffres `default-N`.
 - La logique (`game.cpp`) est indépendante du rendu ; la map JSON est chargée par `mapLoader.cpp`.
@@ -164,7 +164,7 @@ L'app Unity `quest/ReVAQuest` envoie la caméra passthrough du casque en MJPEG n
 
 - `VisionProcessor` lit les URL `http://` avec `reva::MjpegStream` (en-tête `X-Frame-Id`), sinon via FFmpeg. Le numéro d'image suit le `TrackResult` jusqu'à `reva::HeadsetLink::sendPose`.
 - Avec la caméra du casque (`auto` ou `--casque`), la vue miroir est désactivée.
-- Le jeu est rendu dans le casque : `reva::HeadsetSync` (`game/headsetSync.hpp`) envoie sur la même connexion la map, l'état des notes, les jugements et un état ~60 fois par seconde (horloge, score, PV, inclinaison...). `RhythmHeadsetView.cs` le dessine sous `Sheet/Content` : couloirs jusqu'au bord du champ de vision, flèches, holds, réceptacle qui suit l'inclinaison, jugements, score et PV. Le son reste sur le PC.
+- Le casque affiche **exactement le rendu du PC** : la couche jeu de la fenêtre (mêmes sprites, jugements, score, PV, HUD) est redessinée vue de dessus de la feuille dans un FBO (`renderMirror`, zone de 3 x la feuille, ~30 images/s), puis envoyée en JPEG (couleur | alpha côte à côte) sur la connexion des poses. `ScreenMirrorView.cs` la plaque sur la feuille (shader `ReVA/Mirror`). Toute modification du rendu PC apparaît donc aussi dans le casque. Le son reste sur le PC.
 - Le repère de la feuille côté PC suit l'orientation choisie (paysage 297×210 ou portrait 210×297) : en portrait, l'axe X de la pose envoyée longe le petit côté, alors que `SheetPoseReceiver` suppose X le long du grand côté.
 
 

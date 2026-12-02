@@ -4,7 +4,6 @@
 #include <opencv2/core.hpp>
 #include "cv_compat.hpp"  // calib3d (OpenCV 4) ou 3d/geometry (OpenCV 5)
 
-#include "game/headsetSync.hpp"
 #include "game/lanes.hpp"
 #include "game/session.hpp"
 #include "pose/pose.hpp"
@@ -309,39 +308,6 @@ static void testLanes() {
   CHECK(reva::viewReach(0, 105.f, 10.f, 900.f, [](float, float) { return true; }) == 900.f);
 }
 
-static void testHeadsetSync() {
-  using G = reva::RhythmGame;
-  G g({{1.0, 0, false}, {2.0, 3, false, 3.0}});
-  reva::HeadsetSync sync;
-  reva::HeadsetFrame f;
-  auto has = [](const std::vector<std::string>& v, const std::string& prefix) {
-    for (const auto& l : v) if (l.rfind(prefix, 0) == 0) return true;
-    return false;
-  };
-  auto first = sync.update(g, f, 0.0, true);
-  CHECK(!first.empty() && first[0] == "M 2 1.0000 0 0.0000 2.0000 3 3.0000");
-  CHECK(has(first, "G "));
-  // Rien de neuf, trop tôt pour un nouvel état : aucune ligne.
-  CHECK(sync.update(g, f, 0.001, false).empty());
-  // Note touchée : son état et le jugement partent.
-  g.tap(0, 1.0);
-  g.update(1.0);
-  auto hit = sync.update(g, f, 0.002, false);
-  CHECK(has(hit, "N 0 2") && has(hit, "J 0 0") && !has(hit, "G "));
-  // Hold attrapé puis relâché : tenue (1) puis grâce (3).
-  g.tap(3, 2.0);
-  CHECK(has(sync.update(g, f, 0.1, false), "N 1 1"));
-  g.release(3, 2.5);
-  CHECK(has(sync.update(g, f, 0.2, false), "N 1 3"));
-  // Recommencer : les notes repartent à 0, sans jugement fantôme.
-  g.reset();
-  auto again = sync.update(g, f, 0.3, false);
-  CHECK(has(again, "N 0 0") && has(again, "N 1 0") && !has(again, "J "));
-  // Reconnexion : la map repart en premier.
-  auto re = sync.update(g, f, 0.31, true);
-  CHECK(re[0].rfind("M 2 ", 0) == 0 && has(re, "G "));
-}
-
 static void testPositionMode() {
   using G = reva::RhythmGame;
   auto run = [](G& g, double from, double to) {
@@ -387,7 +353,6 @@ static void testPositionMode() {
 
 int main() {
   testLanes();
-  testHeadsetSync();
   testPositionMode();
   testTilt();
   testTiltRelease();

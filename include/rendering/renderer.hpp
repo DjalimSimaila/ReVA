@@ -59,6 +59,16 @@ bool glRhythmPollTap(int* dirOut, bool* pressOut);
 bool glRhythmPollReset();
 void glRhythmKeyStates(std::array<bool, 4>& out);
 
+// Miroir pour le casque : la couche jeu de la fenêtre (sprites, HUD), vue de dessus de
+// la feuille, ~30 fois par seconde. rgba : de bas en haut (glReadPixels), fond
+// transparent ; region : taille couverte en mm, centrée sur la feuille.
+struct MirrorFrame {
+  cv::Mat rgba;
+  float regionW = 0.f, regionH = 0.f;
+};
+void glSetMirror(bool enabled);
+bool glPollMirrorFrame(MirrorFrame& out);
+
 // Charge un PNG en texture RGBA (retournement vertical inclus). faux si échec.
 bool glTexLoad(const std::string& pngPath, GLuint* texOut, int* wOut, int* hOut);
 

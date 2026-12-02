@@ -2,7 +2,8 @@
 // l'objet "Sheet" dans le monde, par-dessus le passthrough.
 //
 // Message (une ligne) : P <frameId> <trouvée 0/1> <R 3x3, ligne par ligne> <t en m>
-// Les autres lignes (M, N, J, G : état du jeu de rythme) vont à RhythmHeadsetView.
+// Image du jeu (même rendu que la fenêtre du PC) : T <l> <h> <zone l m> <zone h m> <octets>
+// suivi du JPEG, transmis à ScreenMirrorView.
 // R, t : repère feuille -> repère caméra, convention OpenCV (X droite, Y bas, Z devant).
 //
 // Repère de "Sheet" : X = grand côté de la feuille, Z = normale (vers la caméra), Y = -Y OpenCV.
@@ -31,8 +32,8 @@ public class SheetPoseReceiver : MonoBehaviour
     [Tooltip("Lissage de la pose : 0 = aucun, 0.9 = très lissé (plus de retard)")]
     [Range(0f, 0.95f)] public float smoothing = 0.5f;
 
-    [Tooltip("Jeu de rythme affiché sur la feuille (créé sous Sheet/Content si vide)")]
-    public RhythmHeadsetView rhythm;
+    [Tooltip("Image du jeu du PC, sur la feuille (créée sous Sheet/Content si vide)")]
+    public ScreenMirrorView mirror;
 
     [Header("Statut (optionnel)")]
     public TextMesh statusText;
@@ -54,12 +55,12 @@ public class SheetPoseReceiver : MonoBehaviour
 
     void Start()
     {
-        if (rhythm == null && sheet != null)
+        if (mirror == null && sheet != null)
         {
             var content = sheet.Find("Content");
-            var go = new GameObject("Rhythm");
+            var go = new GameObject("Mirror");
             go.transform.SetParent(content != null ? content : sheet, false);
-            rhythm = go.AddComponent<RhythmHeadsetView>();
+            mirror = go.AddComponent<ScreenMirrorView>();
         }
         if (sheet != null) sheet.gameObject.SetActive(false);
         running = true;
@@ -83,11 +84,24 @@ public class SheetPoseReceiver : MonoBehaviour
             try
             {
                 client.NoDelay = true;
-                using var reader = new StreamReader(client.GetStream());
+                var reader = new MessageReader(client.GetStream());
                 string line;
                 while (running && (line = reader.ReadLine()) != null)
                 {
-                    if (line.Length > 0 && line[0] != 'P') rhythm?.Post(line);
+                    if (line.StartsWith("T ", StringComparison.Ordinal))
+                    {
+                        // Image du jeu : en-tête texte puis JPEG brut.
+                        var p = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                        var c = CultureInfo.InvariantCulture;
+                        if (p.Length < 6 || !int.TryParse(p[5], NumberStyles.Integer, c, out int size) ||
+                            size <= 0 || size > 32 * 1024 * 1024) break;
+                        var jpeg = new byte[size];
+                        if (!reader.ReadExact(jpeg)) break;
+                        if (mirror != null &&
+                            float.TryParse(p[3], NumberStyles.Float, c, out float w) &&
+                            float.TryParse(p[4], NumberStyles.Float, c, out float h))
+                            mirror.Post(jpeg, w, h);
+                    }
                     else if (TryParse(line, out var msg))
                         lock (msgLock) { latest = msg; hasNew = true; }
                 }
@@ -124,7 +138,7 @@ public class SheetPoseReceiver : MonoBehaviour
 
     void Update()
     {
-        if (rhythm != null) rhythm.Pump();
+        if (mirror != null) mirror.Pump();
 
         PoseMsg msg = default;
         bool got;
@@ -193,5 +207,67 @@ public class SheetPoseReceiver : MonoBehaviour
     {
         running = false;
         try { listener?.Stop(); } catch (Exception) { }
+    }
+}
+
+// Lecture bufferisée d'un flux : lignes texte (\n) et blocs binaires de taille connue.
+class MessageReader
+{
+    readonly Stream stream;
+    readonly byte[] buf = new byte[64 * 1024];
+    int pos, end;
+
+    public MessageReader(Stream s) { stream = s; }
+
+    bool Fill()
+    {
+        if (pos > 0 && pos == end) pos = end = 0;
+        if (end == buf.Length)
+        {
+            if (pos == 0) return false;  // ligne trop longue
+            Buffer.BlockCopy(buf, pos, buf, 0, end - pos);
+            end -= pos;
+            pos = 0;
+        }
+        int n = stream.Read(buf, end, buf.Length - end);
+        if (n <= 0) return false;
+        end += n;
+        return true;
+    }
+
+    public string ReadLine()
+    {
+        int from = pos;
+        while (true)
+        {
+            int nl = Array.IndexOf(buf, (byte)'\n', from, end - from);
+            if (nl >= 0)
+            {
+                int len = nl - pos;
+                if (len > 0 && buf[nl - 1] == (byte)'\r') len--;
+                string line = System.Text.Encoding.ASCII.GetString(buf, pos, len);
+                pos = nl + 1;
+                return line;
+            }
+            int scanned = end - pos;  // déjà parcouru, relatif à pos (Fill peut décaler)
+            if (!Fill()) return null;
+            from = pos + scanned;
+        }
+    }
+
+    public bool ReadExact(byte[] dst)
+    {
+        int done = 0;
+        int k = Math.Min(end - pos, dst.Length);
+        Buffer.BlockCopy(buf, pos, dst, 0, k);
+        pos += k;
+        done += k;
+        while (done < dst.Length)
+        {
+            int n = stream.Read(dst, done, dst.Length - done);
+            if (n <= 0) return false;
+            done += n;
+        }
+        return true;
     }
 }

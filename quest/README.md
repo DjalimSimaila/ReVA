@@ -93,12 +93,11 @@ PC et casque sur le même réseau. Utiliser l'IP affichée dans le casque :
 
 ## Le jeu dans le casque
 
-Dès que le PC est connecté (`--casque`), il envoie aussi le jeu de rythme : le cube et le
-contour d'exemple disparaissent et `RhythmHeadsetView` (ajouté tout seul sous
-`Sheet/Content` s'il n'est pas dans la scène) dessine les notes, qui arrivent des bords du
-champ de vision. Réglages dans l'inspecteur : taille des notes, longueur maximale des
-couloirs, marge du champ de vision. Le temps d'approche se règle depuis le PC
-(`Début`/`Fin`), et `V` raccourcit les couloirs des deux côtés.
+Dès que le PC est connecté (`--casque`), il envoie aussi l'image de son jeu, telle que sa
+fenêtre la dessine (même skin, mêmes jugements, score, PV et messages), vue de dessus de
+la feuille. `ScreenMirrorView` (ajouté tout seul sous `Sheet/Content` s'il n'est pas dans
+la scène) la plaque sur la feuille ; le cube et le contour d'exemple disparaissent. Les
+fonds sont transparents : on voit la vraie feuille à travers.
 
 ## Ajouter la 3D du jeu
 
