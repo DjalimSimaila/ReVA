@@ -6,7 +6,4 @@
 /Builds/
 /.vs/
 /.idea/
-*.csproj
-*.sln
-*.slnx
 *.apk

@@ -1,7 +1,7 @@
-build**
+build*/**
 .cache**
 videos/**.mp4
 Calibration/images/**
 calibrate
 **.yaml
-
+test**

@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <opencv2/imgproc.hpp>
+#include "cv_compat.hpp"  // OpenCV 5 : contourArea, convexHull... sont dans geometry
 
 #include "vision/utils.hpp"
 
