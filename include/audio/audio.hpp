@@ -22,6 +22,8 @@ namespace reva {
 
       void playHit(bool strong);
       void playMiss();
+      // 0 = muet (son joué par le casque), 1 = normal.
+      void setVolume(float volume);
 
     private:
       struct Impl;

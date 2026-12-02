@@ -159,6 +159,10 @@ namespace reva {
   void AudioPlayer::playHit(bool strong) { impl_->play(strong ? 1 : 0); }
   void AudioPlayer::playMiss() { impl_->play(2); }
 
+  void AudioPlayer::setVolume(float volume) {
+    if (impl_->ok) ma_engine_set_volume(&impl_->engine, volume);
+  }
+
 #else
 
   struct AudioPlayer::Impl {};
@@ -171,6 +175,7 @@ namespace reva {
   void AudioPlayer::sync(double, bool) {}
   void AudioPlayer::playHit(bool) {}
   void AudioPlayer::playMiss() {}
+  void AudioPlayer::setVolume(float) {}
 
 #endif
 

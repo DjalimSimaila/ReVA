@@ -614,10 +614,8 @@ static void drawRhythmLayer(const reva::RhythmGame& game, const reva::TiltDetect
   const float halfH = sheetH_ * 0.5f;
   const float NOTE_SIZE = 55.f;
   const float JUDGE_SIZE = 84.f;       // plus grand que la flèche continue
-  const float CENTER_ARROW_SIZE = 70.f;
   const float Z_JUDGE = 0.5f;
   const float Z_NOTE = 0.6f;
-  const float Z_CENTER = 0.8f;
   const float Z_UI = 1.0f;
 
   // Les PNG Arrow-note/<dir>.png et Arrows-judge/<dir>.png sont DÉJÀ orientés
@@ -737,11 +735,6 @@ static void drawRhythmLayer(const reva::RhythmGame& game, const reva::TiltDetect
     const reva::Vec2f p = reva::lanePoint(n.dir, L, remaining);
     drawSprite(noteTex[n.dir], p.x, p.y, Z_NOTE, NOTE_SIZE, NOTE_SIZE, 0.f, white, alpha);
   }
-
-  // 3) Flèche centrale continue, feedback permanent de l'inclinaison.
-  //    Dessinée après les notes pour rester visible en permanence.
-  drawSprite(noteTex[0], 0.f, 0.f, Z_CENTER,
-             CENTER_ARROW_SIZE, CENTER_ARROW_SIZE, spriteAngle, white);
 
   // 4) Jugement courant, au centre de la feuille pendant 0,4 s.
   if (game.hasJudgement() && nowSec - game.lastJudgementTime() <= 0.4) {

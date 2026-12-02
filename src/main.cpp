@@ -2,6 +2,7 @@
 #include <cstdlib>
 #include <array>
 #include <fstream>
+#include <iterator>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -48,6 +49,11 @@ void showDebug(const reva::TrackResult& r, const CameraParams& cam) {
   cv::imshow("debug", img);
 }
 
+std::string readFile(const std::string& path) {
+  std::ifstream in(path, std::ios::binary);
+  return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
 const char* modeName(const reva::RhythmGame& g) {
   return g.mode() == reva::RhythmGame::Position ? "Position (H : mode tap)"
                                                 : "Tap + retour (H : mode position)";
@@ -86,13 +92,16 @@ std::vector<std::string> hudFor(const reva::GameSession& s, const reva::RhythmGa
 //   source      : "0", /dev/videoN, fichier vidéo ou URL (caméra du Quest :
 //                 http://127.0.0.1:8080/ avec adb forward, ou http://<ip-quest>:8080/)
 //   camera.yaml : calibration, ou "auto" pour la demander à l'app Quest (<url>/calib.yaml)
-//   --casque    : app Quest à qui envoyer la pose de la feuille (port 8081 par défaut)
+//   --casque    : app Quest à qui envoyer la pose de la feuille (port 8081 par défaut).
+//                 Le son passe alors dans le casque ; --son-pc le garde aussi sur le PC.
 int main(int argc, char* argv[]) {
   std::vector<std::string> args;
   std::string headsetAddr;
+  bool keepPcSound = false;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     if (a == "--casque" && i + 1 < argc) headsetAddr = argv[++i];
+    else if (a == "--son-pc") keepPcSound = true;
     else args.push_back(a);
   }
   auto arg = [&](size_t i, const char* def) { return i < args.size() ? args[i] : std::string(def); };
@@ -146,6 +155,16 @@ int main(int argc, char* argv[]) {
     audio.useMetronome(beatmap.bpm);
     audioOffset = 0.0;
   }
+
+  // Son dans le casque : la musique et les sons de frappe lui sont envoyés à chaque
+  // connexion, puis il suit l'horloge du jeu. Sans fichier audio (métronome), le son
+  // reste sur le PC.
+  const bool headsetMusic = headset && !beatmap.audio.empty() && !readFile(beatmap.audio).empty();
+  const char* hitFiles[3] = {"../assets/hitsounds/drum-hitnormal.wav",
+                             "../assets/hitsounds/drum-hitclap.wav",
+                             "../assets/hitsounds/combobreak.mp3"};
+  double lastClock = -1.0;
+  bool pcMuted = false;
 
   reva::TrackingThread tracking(vision);
   reva::TrackResult last;
@@ -237,8 +256,36 @@ int main(int argc, char* argv[]) {
                session.phase() == reva::GameSession::Play && session.clock().running(now));
     const int strong = game.count(reva::Perfect) + game.count(reva::Great);
     const int hits = strong + game.count(reva::Good) + game.count(reva::Bad);
-    if (hits > seenHits) audio.playHit(game.lastJudgement() <= reva::Great);
+    const bool strongHit = game.lastJudgement() <= reva::Great;
+    if (hits > seenHits) audio.playHit(strongHit);
     if (game.count(reva::Miss) > seenMisses) audio.playMiss();
+    if (headsetMusic) {
+      if (headset->takeConnected()) {
+        char head[64];
+        const std::string music = readFile(beatmap.audio);
+        std::snprintf(head, sizeof(head), "A %zu %.4f\n", music.size(), audioOffset);
+        headset->sendReliable(head + music);
+        for (int i = 0; i < 3; ++i) {
+          const std::string sfx = readFile(hitFiles[i]);
+          std::snprintf(head, sizeof(head), "W %d %zu\n", i, sfx.size());
+          if (!sfx.empty()) headset->sendReliable(head + sfx);
+        }
+        lastClock = -1.0;
+      }
+      if (hits > seenHits) headset->sendReliable(strongHit ? "S 1\n" : "S 0\n");
+      if (game.count(reva::Miss) > seenMisses) headset->sendReliable("S 2\n");
+      if (now - lastClock >= 0.05) {
+        lastClock = now;
+        headset->sendClock(session.songTime(now),
+                           session.phase() == Session::Play && session.clock().running(now));
+      }
+      const bool mute = headset->connected() && !keepPcSound;
+      if (mute != pcMuted) {
+        audio.setVolume(mute ? 0.f : 1.f);
+        pcMuted = mute;
+        std::cout << (mute ? "Son : dans le casque" : "Son : sur le PC") << std::endl;
+      }
+    }
     seenHits = hits;
     seenMisses = game.count(reva::Miss);
 

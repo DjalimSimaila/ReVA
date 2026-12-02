@@ -99,6 +99,10 @@ la feuille. `ScreenMirrorView` (ajouté tout seul sous `Sheet/Content` s'il n'es
 la scène) la plaque sur la feuille ; le cube et le contour d'exemple disparaissent. Les
 fonds sont transparents : on voit la vraie feuille à travers.
 
+Le son passe aussi par le casque (`HeadsetAudio`, ajouté sur l'objet ReVA) : musique de
+la map et sons de frappe, calés sur l'horloge du PC. Si la musique paraît décalée par
+rapport aux notes, régler *Extra Offset Ms* (positif = musique plus tôt).
+
 ## Ajouter la 3D du jeu
 
 Ouvrir `quest/ReVAQuest` dans Unity Hub (*Add → Add project from disk*), scène

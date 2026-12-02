@@ -24,6 +24,13 @@ namespace reva {
   //   T <largeur px> <hauteur px> <zone largeur m> <zone hauteur m> <octets>\n<PNG RGBA>
   // Haut de l'image = haut de la feuille, fond transparent. Comme les poses, une image
   // pas encore partie est remplacée par la suivante.
+  //
+  // Son (joué par le casque, calé sur l'horloge du jeu) :
+  //   A <octets> <décalage s>\n<fichier>   musique de la map, à chaque (re)connexion
+  //   W <i> <octets>\n<fichier>            sons : 0 frappe, 1 frappe forte, 2 raté
+  //   C <temps musical s> <avance 0/1>     horloge, ~20 fois par seconde (dernière valeur)
+  //   S <i>                                jouer le son i
+  // A, W et S partent tous, dans l'ordre (file) ; C est remplacé par le plus récent.
   class HeadsetLink {
     public:
       // address : "ip" ou "ip:port" (port 8081 par défaut)
@@ -37,7 +44,13 @@ namespace reva {
       void sendPose(long frameId, bool found, const cv::Mat& rvec, const cv::Mat& tvec);
       // rgba : de bas en haut (glReadPixels) ; region en mm. Encodé dans le thread d'envoi.
       void sendMirror(const cv::Mat& rgba, float regionWmm, float regionHmm);
+      // Message à ne pas perdre (fichier, événement) : mis en file, envoyé dans l'ordre.
+      void sendReliable(std::string bytes);
+      // Horloge du jeu : seule la plus récente compte.
+      void sendClock(double songTime, bool running);
       bool connected() const { return isConnected; }
+      // Vrai une fois après chaque (re)connexion : renvoyer les fichiers son.
+      bool takeConnected() { return justConnected.exchange(false); }
 
     private:
       void run();
@@ -53,6 +66,9 @@ namespace reva {
       cv::Mat mirror;       // dernière image du jeu pas encore envoyée
       float mirrorW = 0.f, mirrorH = 0.f;
       bool hasMirror = false;
+      std::string reliable;  // file : fichiers son, événements
+      std::string clock;     // dernière horloge pas encore envoyée
+      std::atomic<bool> justConnected{false};
       std::atomic<bool> stop{false};
       std::atomic<bool> isConnected{false};
   };

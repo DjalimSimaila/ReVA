@@ -14,7 +14,7 @@ make
 # Utilisation
 
 ```bash
-./CoursOpenCv [source] [camera.yaml] [map.json] [latence_ms] [--casque ip[:port]]
+./CoursOpenCv [source] [camera.yaml] [map.json] [latence_ms] [--casque ip[:port]] [--son-pc]
 ```
 
 `source` : numéro de caméra (`0`), périphérique (`/dev/video9` pour DroidCam), fichier vidéo ou URL (caméra du Quest `http://127.0.0.1:8080/`, flux DroidCam...). `camera.yaml` peut valoir `auto` pour récupérer la calibration du casque ; `--casque` envoie la pose de la feuille à l'app Quest (voir [quest/README.md](quest/README.md)). Par défaut : `0`, `../input_camera.yaml`, `../assets/maps/digital-screen/map.json`, 60 ms.
@@ -130,7 +130,7 @@ La fenêtre OpenGL affiche en fond l'image de la caméra (quad plein écran text
 
 ## 11. Jeu de rythme 1K à inclinaison
 
-Une seule flèche au centre de la feuille s’oriente en continu selon l’inclinaison : c’est le feedback visuel permanent. Les notes-flèches (`Arrow-note`) arrivent des 4 bords de la feuille et voyagent vers le centre ; leur direction est le côté d’où elles viennent, donc la direction dans laquelle il faut pencher la feuille. L’input principal est l’inclinaison ; le clavier (flèches) reste disponible en debug.
+Le réceptacle au centre de la feuille s’oriente en continu selon l’inclinaison (et passe en version « pressée » quand une direction est tenue) : c’est le feedback visuel permanent. Les notes-flèches (`Arrow-note`) arrivent des 4 bords de la feuille et voyagent vers le centre ; leur direction est le côté d’où elles viennent, donc la direction dans laquelle il faut pencher la feuille. L’input principal est l’inclinaison ; le clavier (flèches) reste disponible en debug.
 
 - Inclinaison : `TiltDetector` mesure la normale de la feuille par rapport à un **neutre** (0,8 s d’immobilité au début, touche `N` pour le refaire). Pencher = repousser un bord, qui s’éloigne de la caméra. Seule la normale compte : ni la numérotation des coins ni la rotation dans le plan n’interviennent. Angles lissés par un filtre One Euro (peu de retard en mouvement).
 - Repère : `orderCorners` ancre en repère **écran** (0 = TL, 1 = TR, 2 = BR, 3 = BL de l’image). Les dimensions objet suivent l’orientation affichée : paysage 297×210, portrait 210×297. L’axe local Y pointe donc vers le haut de l’écran, et les spawns des notes suivent les bords réels de la feuille.
@@ -164,7 +164,8 @@ L'app Unity `quest/ReVAQuest` envoie la caméra passthrough du casque en MJPEG n
 
 - `VisionProcessor` lit les URL `http://` avec `reva::MjpegStream` (en-tête `X-Frame-Id`), sinon via FFmpeg. Le numéro d'image suit le `TrackResult` jusqu'à `reva::HeadsetLink::sendPose`.
 - Avec la caméra du casque (`auto` ou `--casque`), la vue miroir est désactivée.
-- Le casque affiche **exactement le rendu du PC** : la couche jeu de la fenêtre (mêmes sprites, jugements, score, PV, HUD) est redessinée vue de dessus de la feuille dans un FBO (`renderMirror`, zone de 3 x la feuille, ~30 images/s), puis envoyée en PNG (avec transparence) sur la connexion des poses. `ScreenMirrorView.cs` la plaque sur la feuille avec le shader intégré `Sprites/Default` (un shader maison cassait le rendu stéréo du Quest). Toute modification du rendu PC apparaît donc aussi dans le casque. Le son reste sur le PC.
+- Le casque affiche **exactement le rendu du PC** : la couche jeu de la fenêtre (mêmes sprites, jugements, score, PV, HUD) est redessinée vue de dessus de la feuille dans un FBO (`renderMirror`, zone de 3 x la feuille, ~30 images/s), puis envoyée en PNG (avec transparence) sur la connexion des poses. `ScreenMirrorView.cs` la plaque sur la feuille avec le shader intégré `Sprites/Default` (un shader maison cassait le rendu stéréo du Quest). Toute modification du rendu PC apparaît donc aussi dans le casque.
+- Le **son** est joué par le casque : à la connexion, le PC lui envoie la musique de la map et les sons de frappe, puis son horloge (~20 fois par seconde) et un message par frappe ou raté. `HeadsetAudio.cs` cale la musique sur cette horloge (celle qui juge les notes), en compensant la latence de sortie du Quest ; réglage fin : `Extra Offset Ms` dans l'inspecteur. Le son du PC est alors coupé (`--son-pc` pour le garder). Une map sans fichier audio garde son métronome sur le PC.
 - Le repère de la feuille côté PC suit l'orientation choisie (paysage 297×210 ou portrait 210×297) : en portrait, l'axe X de la pose envoyée longe le petit côté, alors que `SheetPoseReceiver` suppose X le long du grand côté.
 
 

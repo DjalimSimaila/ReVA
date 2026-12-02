@@ -3,7 +3,7 @@
 //
 // Message (une ligne) : P <frameId> <trouvée 0/1> <R 3x3, ligne par ligne> <t en m>
 // Image du jeu (même rendu que la fenêtre du PC) : T <l> <h> <zone l m> <zone h m> <octets>
-// suivi du JPEG, transmis à ScreenMirrorView.
+// suivi du PNG, transmis à ScreenMirrorView. Son (A, W, C, S) : voir HeadsetAudio.
 // R, t : repère feuille -> repère caméra, convention OpenCV (X droite, Y bas, Z devant).
 //
 // Repère de "Sheet" : X = grand côté de la feuille, Z = normale (vers la caméra), Y = -Y OpenCV.
@@ -34,6 +34,8 @@ public class SheetPoseReceiver : MonoBehaviour
 
     [Tooltip("Image du jeu du PC, sur la feuille (créée sous Sheet/Content si vide)")]
     public ScreenMirrorView mirror;
+    [Tooltip("Son du jeu joué par le casque (créé ici si vide)")]
+    public HeadsetAudio sound;
 
     [Header("Statut (optionnel)")]
     public TextMesh statusText;
@@ -62,6 +64,7 @@ public class SheetPoseReceiver : MonoBehaviour
             go.transform.SetParent(content != null ? content : sheet, false);
             mirror = go.AddComponent<ScreenMirrorView>();
         }
+        if (sound == null) sound = gameObject.AddComponent<HeadsetAudio>();
         if (sheet != null) sheet.gameObject.SetActive(false);
         running = true;
         listener = new TcpListener(IPAddress.Any, port);
@@ -88,19 +91,37 @@ public class SheetPoseReceiver : MonoBehaviour
                 string line;
                 while (running && (line = reader.ReadLine()) != null)
                 {
-                    if (line.StartsWith("T ", StringComparison.Ordinal))
+                    var c = CultureInfo.InvariantCulture;
+                    char kind = line.Length > 1 && line[1] == ' ' ? line[0] : '\0';
+                    if (kind == 'T' || kind == 'A' || kind == 'W')
                     {
-                        // Image du jeu : en-tête texte puis JPEG brut.
+                        // En-tête texte puis contenu binaire : image du jeu (T) ou fichier son (A, W).
                         var p = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                        var c = CultureInfo.InvariantCulture;
-                        if (p.Length < 6 || !int.TryParse(p[5], NumberStyles.Integer, c, out int size) ||
-                            size <= 0 || size > 32 * 1024 * 1024) break;
-                        var jpeg = new byte[size];
-                        if (!reader.ReadExact(jpeg)) break;
-                        if (mirror != null &&
+                        int sizeAt = kind == 'T' ? 5 : kind == 'A' ? 1 : 2;
+                        if (p.Length <= sizeAt || !int.TryParse(p[sizeAt], NumberStyles.Integer, c, out int size) ||
+                            size <= 0 || size > 64 * 1024 * 1024) break;
+                        var data = new byte[size];
+                        if (!reader.ReadExact(data)) break;
+                        if (kind == 'T' && mirror != null && p.Length >= 6 &&
                             float.TryParse(p[3], NumberStyles.Float, c, out float w) &&
                             float.TryParse(p[4], NumberStyles.Float, c, out float h))
-                            mirror.Post(jpeg, w, h);
+                            mirror.Post(data, w, h);
+                        else if (kind == 'A' && sound != null && p.Length >= 3 &&
+                                 float.TryParse(p[2], NumberStyles.Float, c, out float offset))
+                            sound.PostMusic(data, offset);
+                        else if (kind == 'W' && sound != null && int.TryParse(p[1], NumberStyles.Integer, c, out int index))
+                            sound.PostSound(index, data);
+                    }
+                    else if (kind == 'C')
+                    {
+                        var p = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                        if (sound != null && p.Length >= 3 && double.TryParse(p[1], NumberStyles.Float, c, out double t))
+                            sound.PostClock(t, p[2] == "1");
+                    }
+                    else if (kind == 'S')
+                    {
+                        if (sound != null && int.TryParse(line.Substring(2).Trim(), NumberStyles.Integer, c, out int e))
+                            sound.PostEvent(e);
                     }
                     else if (TryParse(line, out var msg))
                         lock (msgLock) { latest = msg; hasNew = true; }

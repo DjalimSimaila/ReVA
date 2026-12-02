@@ -67,6 +67,26 @@ namespace reva {
     wake.notify_one();
   }
 
+  void HeadsetLink::sendReliable(std::string bytes) {
+    if (!isConnected) return;
+    {
+      std::lock_guard<std::mutex> lock(mtx);
+      reliable += bytes;
+    }
+    wake.notify_one();
+  }
+
+  void HeadsetLink::sendClock(double songTime, bool running) {
+    if (!isConnected) return;
+    char line[64];
+    std::snprintf(line, sizeof(line), "C %.4f %d\n", songTime, running ? 1 : 0);
+    {
+      std::lock_guard<std::mutex> lock(mtx);
+      clock = line;
+    }
+    wake.notify_one();
+  }
+
   namespace {
     // PNG RGBA (transparence comprise), haut de l'image en premier.
     std::string encodeMirror(const cv::Mat& rgbaBottomUp, float wmm, float hmm) {
@@ -99,7 +119,14 @@ namespace reva {
       }
       std::cout << "Casque connecte (" << host << ":" << port << ")" << std::endl;
       warned = false;
+      {
+        // Ce qui attendait visait l'ancienne connexion : main renvoie les fichiers.
+        std::lock_guard<std::mutex> lock(mtx);
+        reliable.clear();
+        clock.clear();
+      }
       isConnected = true;
+      justConnected = true;
 
       std::string msg;
       cv::Mat frame;
@@ -108,10 +135,15 @@ namespace reva {
       while (!stop) {
         {
           std::unique_lock<std::mutex> lock(mtx);
-          wake.wait(lock, [&] { return hasPending || hasMirror || stop.load(); });
+          wake.wait(lock, [&] {
+            return hasPending || hasMirror || !reliable.empty() || !clock.empty() || stop.load();
+          });
           if (stop) break;
-          msg.clear();
-          if (hasPending) msg = pending;
+          msg.swap(reliable);
+          reliable.clear();
+          msg += clock;
+          clock.clear();
+          if (hasPending) msg += pending;
           hasPending = false;
           if (hasMirror) frame = mirror.clone(), fw = mirrorW, fh = mirrorH;
           sendFrame = hasMirror;
