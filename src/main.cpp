@@ -1,230 +1,192 @@
-#include <chrono>
+#include <algorithm>
 #include <iostream>
 #include <string>
 #include <vector>
+
+#include <GL/glew.h>
+#include <GLFW/glfw3.h>
 
 #include <opencv2/core.hpp>
 #include <opencv2/highgui.hpp>
 #include <opencv2/imgproc.hpp>
 
+#include "audio/audio.hpp"
 #include "game/game.hpp"
 #include "game/mapLoader.hpp"
-#include "pose/prediction.hpp"
-#include "pose/pose.hpp"
-#include "pose/smoothing.hpp"
-#include "pose/tilt.hpp"
+#include "game/session.hpp"
+#include "pose/trackingThread.hpp"
 #include "rendering/renderer.hpp"
-#include "vision/utils.hpp"
 #include "vision/vision.hpp"
 
-// Usage : ./CoursOpenCv [video] [camera.yaml]
+namespace {
+
+// Fenêtres de debug OpenCV (touche D).
+void showDebug(const reva::TrackResult& r, const CameraParams& cam) {
+  cv::Mat img = r.frame.clone();
+  if (!r.quad.empty())
+    cv::drawContours(img, std::vector<reva::Contours>{r.quad}, -1, {0, 255, 255});
+  if (r.found) drawCube(img, cam, r.rvec, r.tvec, 100.f);
+  for (size_t i = 0; i < r.corners.size(); ++i) {
+    cv::circle(img, r.predicted[i], 2, {0, 255, 0}, -1);  // position prédite (Kalman)
+    cv::circle(img, r.corners[i], 2, {0, 0, 255}, -1);
+    cv::putText(img, std::to_string(i), r.corners[i] + cv::Point2f(8, -8),
+        cv::FONT_HERSHEY_SIMPLEX, 0.6, {0, 0, 255}, 2);
+  }
+  cv::circle(img, r.seed, 6, {255, 255, 0}, -1);
+  if (r.found)
+    cv::putText(img, cv::format("dist=%.0f mm reproj=%.2f px", cv::norm(r.tvec), r.reprojErr),
+        {10, 25}, cv::FONT_HERSHEY_SIMPLEX, 0.6, {0, 255, 255}, 2);
+  cv::putText(img, cv::format("tilt right=%+.1f up=%+.1f", r.tilt.angleRight(), r.tilt.angleUp()),
+      {10, 50}, cv::FONT_HERSHEY_SIMPLEX, 0.6, {255, 255, 0}, 2);
+  cv::imshow("mask", r.mask);
+  cv::imshow("debug", img);
+}
+
+const char* modeName(const reva::RhythmGame& g) {
+  return g.mode() == reva::RhythmGame::Position ? "Position (H : mode tap)"
+                                                : "Tap + retour (H : mode position)";
+}
+
+std::vector<std::string> hudFor(const reva::GameSession& s, const reva::RhythmGame& g,
+                                const reva::TrackResult& r, double now) {
+  using S = reva::GameSession;
+  switch (s.phase()) {
+    case S::WaitSheet: return {"Montre la feuille a la camera", modeName(g)};
+    case S::Calibrate:
+      return {"Tiens la feuille immobile",
+              cv::format("%d %%", (int)(100 * r.tilt.calibrationProgress()) / 10 * 10),
+              modeName(g)};
+    case S::Paused: return {"PAUSE", "Espace : reprendre"};
+    case S::Lost:   return {"Feuille perdue"};
+    case S::Play:
+      if (s.clock().countdown(now) > 0.0)
+        return {std::to_string((int)(s.clock().countdown(now) * 2) + 1)};
+      if (!r.tilt.calibrated()) return {"Tiens la feuille immobile"};
+      return {};
+    case S::Finished:
+    case S::Failed:
+      return {s.phase() == S::Failed ? "ECHEC" : "TERMINE",
+              cv::format("Score %d   Precision %.1f %%", g.score(), g.accuracy()),
+              cv::format("Combo max %d   Miss %d", g.maxCombo(), g.count(reva::Miss)),
+              cv::format("Decalage moyen %+.0f ms", g.meanErrorMs()),
+              "R : rejouer", modeName(g)};
+  }
+  return {};
+}
+
+}
+
+// Usage : ./CoursOpenCv [source] [camera.yaml] [map.json] [latence_ms]
 int main(int argc, char* argv[]) {
-  std::string camPath = argc > 2 ? argv[2] : "../input_camera.yaml";
+  const std::string source = argc > 1 ? argv[1] : "0";
+  const std::string camPath = argc > 2 ? argv[2] : "../input_camera.yaml";
+  const std::string mapPath = argc > 3 ? argv[3] : "../assets/maps/digital-screen/map.json";
+  // Retard caméra + filtre, soustrait à l'instant des taps d'inclinaison.
+  double latency = (argc > 4 ? std::atof(argv[4]) : 60.0) / 1000.0;
 
-  reva::VisionProcessor vision(0, camPath);
-  const CameraParams& cam = vision.getCameraParams();
-  cv::Size frameSize = vision.getFrameSize();
-
-  std::vector<PointPredictor> pf(4);
-  std::vector<cv::Point2f> predictedPosition(4);
-  reva::PoseSmoother poseSmoother;
-  reva::TiltDetector tilt;
-  SheetFrame sheetFrame;
-
-  cv::namedWindow("A_good_name", cv::WINDOW_AUTOSIZE);
-  if (!glCubeInit(cam, frameSize)) return 1;
-
-  // Jeu de rythme : map d'exemple, puis chargement des textures (contexte GL actif).
   reva::Beatmap beatmap;
-  if (!reva::loadMap("../assets/maps/demo.json", beatmap)) {
-    std::cerr << "Impossible de charger ../assets/maps/demo.json" << std::endl;
-    glCubeClose();
+  if (!reva::loadMap(mapPath, beatmap) || beatmap.notes.empty()) {
+    std::cerr << "Impossible de charger " << mapPath << std::endl;
     return 1;
   }
-  reva::RhythmGame game(beatmap.notes, beatmap.approach);
 
+  reva::VisionProcessor vision(source, camPath);
+  const CameraParams& cam = vision.getCameraParams();
+  if (!glCubeInit(cam, vision.getFrameSize())) return 1;
   if (!glRhythmInit()) {
     std::cerr << "Impossible de charger les textures du jeu (../assets)." << std::endl;
     glCubeClose();
     return 1;
   }
 
-  // La partie démarre à la première détection de la feuille.
-  bool started = false;
-  std::chrono::steady_clock::time_point startTime;
+  reva::RhythmGame game(beatmap.notes, beatmap.approach);
+  reva::GameSession session(game);
+  reva::AudioPlayer audio;
+  double audioOffset = beatmap.audioOffset;
+  if (beatmap.audio.empty() || !audio.loadMusic(beatmap.audio)) {
+    audio.useMetronome(beatmap.bpm);
+    audioOffset = 0.0;
+  }
 
-  // Pause non bloquante : le temps du jeu est gelé via pausedDuration / pausedAtNow.
-  bool paused = false;
-  double pausedDuration = 0.0;
-  double pausedAtNow = 0.0;
-  std::chrono::steady_clock::time_point pauseStart;
+  reva::TrackingThread tracking(vision);
+  reva::TrackResult last;
+  bool debug = false;
+  int seenHits = 0, seenMisses = 0;
 
-  cv::Point seed(frameSize.width / 2, frameSize.height / 2);
   while (true) {
-    auto nowTp = std::chrono::steady_clock::now();
-
-    // Commandes de la fenêtre OpenGL (GLFW) : P = passthrough, Espace = pause,
-    // T = plan de référence du tilt.
+    // 1) Commandes clavier
     if (glPollPassthroughToggle()) glCubeToggleBackground();
     if (glPollTiltPlaneToggle()) glCubeToggleTiltPlane();
-
-    double now = 0.0;
-    if (started) {
-      now = std::chrono::duration<double>(nowTp - startTime).count() - pausedDuration;
-      if (now < 0.0) now = 0.0;
+    if (glPollPauseToggle()) session.togglePause(reva::monotonicSec());
+    if (glPollKey(GLFW_KEY_N)) tracking.recalibrate();
+    if (glPollKey(GLFW_KEY_X)) tracking.flipX();
+    if (glPollKey(GLFW_KEY_Y)) tracking.flipY();
+    const bool later = glPollKey(GLFW_KEY_PAGE_UP), sooner = glPollKey(GLFW_KEY_PAGE_DOWN);
+    if (later || sooner) {
+      latency += later ? 0.005 : -0.005;
+      std::cout << "Latence compensee : " << latency * 1000.0 << " ms (decalage moyen "
+                << game.meanErrorMs() << " ms)" << std::endl;
+    }
+    if (glPollKey(GLFW_KEY_D)) {
+      debug = !debug;
+      if (!debug) cv::destroyAllWindows();
+    }
+    if (glPollKey(GLFW_KEY_H)) {
+      game.setMode(game.mode() == reva::RhythmGame::Position ? reva::RhythmGame::Tap
+                                                              : reva::RhythmGame::Position);
+      std::cout << "Mode : " << modeName(game) << std::endl;
+      session.restart();
+      seenHits = seenMisses = 0;
+    }
+    if (glRhythmPollReset()) {
+      session.restart();
+      seenHits = seenMisses = 0;
     }
 
-    if (glPollPauseToggle()) {
-      if (!paused) {
-        paused = true;
-        pausedAtNow = now;
-        pauseStart = nowTp;
-      } else {
-        pausedDuration += std::chrono::duration<double>(nowTp - pauseStart).count();
-        paused = false;
-        if (started) {
-          now = std::chrono::duration<double>(nowTp - startTime).count() - pausedDuration;
-          if (now < 0.0) now = 0.0;
-        }
-      }
+    // 2) Dernière image analysée (s'il y en a une nouvelle)
+    reva::TrackResult fresh;
+    if (tracking.poll(fresh)) {
+      last = std::move(fresh);
+      glCubeSetBackground(last.frame);
+      session.onTracking(last.found, last.tilt.calibrated(), last.time);
+      if (debug) showDebug(last, cam);
+    } else if (tracking.ended()) {
+      break;
     }
-    if (paused) now = pausedAtNow;
+    if (debug) cv::waitKey(1);
 
-    // Touche R (callback GLFW) : remet la partie à zéro.
-    bool reset = glRhythmPollReset();
-    if (reset) {
-      game.reset();
-      started = false;
-      now = 0.0;
-      pausedAtNow = 0.0;
-      pausedDuration = 0.0;
-      if (paused) pauseStart = nowTp;
-      int drainDir;
-      while (glRhythmPollTap(&drainDir)) {}
+    // 3) Jeu. Les taps d'abord : ils sont datés, donc toujours jugés avant les Miss.
+    const double now = reva::monotonicSec();
+    session.setLatency(latency);
+    using Session = reva::GameSession;
+    for (const reva::TapEvent& t : tracking.takeTaps()) {
+      if (t.press) session.tap(t.dir, t.time, latency, Session::Tilt);
+      else session.release(t.dir, t.time, latency, Session::Tilt);
     }
-
-    cv::Mat frame = vision.getFrame();
-    if (frame.empty()) break;
-
-    // Fond du rendu OpenGL : image caméra brute (avant annotations de debug).
-    glCubeSetBackground(frame);
-
-    bool found = false;  // feuille trouvée sur cette image ?
-    cv::Mat rvec, tvec;  // sa pose (si trouvée)
-
-    // Croissance de région + recherche du plus grand quadrilatère
-    cv::Mat black = vision.getPaperMask(frame, seed, 15, 8);
-    reva::Contours quad = vision.getPaperQuad(vision.getPaperContours(black));
-
-    if (!quad.empty())
-      cv::drawContours(frame, quad, -1, {0, 255, 255});
-
-    if (quad.size() == 4) {
-      // 1) Ordre géométrique, puis continuité temporelle avec la frame précédente.
-      const bool hadPrevCorners = poseSmoother.hasPreviousCorners();
-      std::vector<cv::Point2f> corners = orderCorners(quad);
-      bool newSheet = false;
-      corners = poseSmoother.orderContinuously(corners, &newSheet);
-
-      // Nouvelle feuille : les filtres de Kalman repartent de zéro.
-      if (newSheet)
-        for (auto& p : pf) p.reset();
-
-      seed = cv::Point((corners[0].x + corners[2].x) / 2,
-                       (corners[0].y + corners[2].y) / 2);
-
-      // Les coins sont déjà alignés physiquement : pf[i] suit corners[i] sans
-      // réordonner le tableau (le faire appliquerait la permutation deux fois).
-      for (int i = 0; i < 4; i++) {
-        cv::Point2f predicted = pf[i].predict();
-        predictedPosition[i] = (newSheet || !hadPrevCorners) ? corners[i] : predicted;
-        cv::Mat measurement = (cv::Mat_<float>(2, 1) << corners[i].x, corners[i].y);
-        pf[i].correct(measurement);
-      }
-      // 2) Raffinement sub-pixel sur l'image en niveaux de gris
-      cv::Mat gray = toGrayScale(frame);
-      cv::cornerSubPix(gray, corners, cv::Size(7, 7), cv::Size(-1, -1),
-          cv::TermCriteria(cv::TermCriteria::EPS + cv::TermCriteria::COUNT, 30, 0.01));
-      poseSmoother.setPreviousCorners(corners);
-
-      // 3) Pose brute de la feuille (l'erreur de reprojection reste celle du brut).
-      // On passe la pose lissée de la frame PRÉCÉDENTE (getters) : estimatePose est
-      // appelé avant smooth(), donc l'état retourné est bien celui d'avant cette frame.
-      cv::Mat rvecRaw, tvecRaw;
-      double err = 0;
-      found = estimatePose(corners, cam, rvecRaw, tvecRaw, &err,
-                           poseSmoother.previousRvec(),
-                           poseSmoother.previousTvec(),
-                           &sheetFrame);
-      if (found) {
-        // 4) Lissage APRÈS estimatePose : scène 3D et debug utilisent la pose lissée.
-        poseSmoother.smooth(rvecRaw, tvecRaw, rvec, tvec);
-        // Inclinaison calculée sur la rotation lissée (gelée si la feuille est perdue).
-        tilt.update(rvec);
-        drawCube(frame, cam, rvec, tvec, 100.f);
-        cv::putText(frame,
-            cv::format("dist=%.0f mm  reproj=%.2f px", cv::norm(tvec), err),
-            {10, 30}, cv::FONT_HERSHEY_SIMPLEX, 0.8, {0, 255, 255}, 2);
-      }
-      for (int i = 0; i < 4; ++i) {
-        cv::circle(frame, predictedPosition[i], 2, cv::Scalar(0, 255, 0), -1); // position prédite en vert
-        cv::circle(frame, corners[i], 1, cv::Scalar(0, 0, 255), cv::FILLED);
-        cv::putText(frame, std::to_string(i), corners[i] + cv::Point2f(8, -8),
-            cv::FONT_HERSHEY_SIMPLEX, 0.7, {0, 0, 255}, 2);
-      }
+    int dir;
+    bool press;
+    while (glRhythmPollTap(&dir, &press)) {
+      if (press) session.tap(dir, now, 0.0, Session::Keyboard);
+      else session.release(dir, now, 0.0, Session::Keyboard);
     }
-    if (!found) poseSmoother.markLost();
+    session.update(now);
 
-    // Horloge du jeu : démarre à la première détection de la feuille.
-    if (!started && found) {
-      started = true;
-      startTime = nowTp;
-      now = 0.0;
-      pausedDuration = 0.0;
-      pausedAtNow = 0.0;
-      if (paused) pauseStart = nowTp;
-    }
-    if (started && !reset && !paused) {
-      // Un seul flux de taps : clavier debug + transitions d'inclinaison.
-      int tapDir;
-      while (glRhythmPollTap(&tapDir)) game.tap(tapDir, now);
-      for (int d = 0; d < 4; ++d)
-        if (tilt.tap(d)) game.tap(d, now);
-      game.update(now);
-    } else if (paused) {
-      // En pause : on vide les taps en attente pour éviter une rafale au retour.
-      int drainDir;
-      while (glRhythmPollTap(&drainDir)) {}
-      for (int d = 0; d < 4; ++d) tilt.tap(d);
-    }
-    glCubeSetGame(&game, &tilt, sheetFrame, now);
+    // 4) Son
+    audio.sync(session.songTime(now) + audioOffset,
+               session.phase() == reva::GameSession::Play && session.clock().running(now));
+    const int strong = game.count(reva::Perfect) + game.count(reva::Great);
+    const int hits = strong + game.count(reva::Good) + game.count(reva::Bad);
+    if (hits > seenHits) audio.playHit(game.lastJudgement() <= reva::Great);
+    if (game.count(reva::Miss) > seenMisses) audio.playMiss();
+    seenHits = hits;
+    seenMisses = game.count(reva::Miss);
 
-    cv::circle(frame, seed, 10, cv::Scalar(255, 255, 0), -1); // graine de la croissance de région
-
-    // État du passthrough (touche 'p').
-    cv::putText(frame, glCubeBackgroundEnabled() ? "passthrough : ON" : "passthrough : OFF",
-        {10, 60}, cv::FONT_HERSHEY_SIMPLEX, 0.7,
-        glCubeBackgroundEnabled() ? cv::Scalar(0, 255, 0) : cv::Scalar(0, 0, 255), 2);
-
-    // Inclinaison brute pour aider à régler TILT_SIGN_X / TILT_SIGN_Y.
-    cv::putText(frame,
-        cv::format("tilt right=%.1f up=%.1f | plan %s",
-                   tilt.angleRight(), tilt.angleUp(),
-                   glCubeTiltPlaneEnabled() ? "ON" : "OFF"),
-        {10, 90}, cv::FONT_HERSHEY_SIMPLEX, 0.7, {255, 255, 0}, 2);
-
-    if (paused)
-      cv::putText(frame, "PAUSE", {10, 120}, cv::FONT_HERSHEY_SIMPLEX, 1.0,
-          {0, 0, 255}, 2);
-
-    imshow("mask", black);
-    imshow("A_good_name", frame);
-    if (!glCubeDraw(found, rvec, tvec)) break;
-
-    // Pompe les événements highgui (les fenêtres imshow en ont besoin). Les touches
-    // du jeu sont désormais gérées par GLFW, dans la fenêtre OpenGL.
-    cv::waitKey(vision.getDelay());
+    // 5) Rendu
+    glCubeSetGame(&game, &last.tilt, last.sheet, session.songTime(now));
+    glSetHud(hudFor(session, game, last, now));
+    if (!glCubeDraw(last.found, last.rvec, last.tvec)) break;
   }
+
   glCubeClose();
   return 0;
 }

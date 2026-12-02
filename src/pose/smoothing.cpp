@@ -109,13 +109,13 @@ namespace reva {
   }
 
   PoseSmoother::PoseSmoother(double cornerThresholdRatio,
-                             double translationAlpha,
-                             double rotationAlpha,
+                             double translationTau,
+                             double rotationTau,
                              double maxTranslationJump,
                              double maxAngleJumpDeg)
       : cornerThresholdRatio_(cornerThresholdRatio),
-        translationAlpha_(translationAlpha),
-        rotationAlpha_(rotationAlpha),
+        translationTau_(translationTau),
+        rotationTau_(rotationTau),
         maxTranslationJump_(maxTranslationJump),
         maxAngleJumpDeg_(maxAngleJumpDeg) {}
 
@@ -180,7 +180,7 @@ namespace reva {
   }
 
   void PoseSmoother::smooth(const cv::Mat& rvecIn, const cv::Mat& tvecIn,
-                            cv::Mat& rvecOut, cv::Mat& tvecOut) {
+                            cv::Mat& rvecOut, cv::Mat& tvecOut, double dt) {
     cv::Mat tIn;
     tvecIn.convertTo(tIn, CV_64F);
 
@@ -201,9 +201,9 @@ namespace reva {
     }
 
     // Rejet d'aberration : on compare à la dernière pose ACCEPTÉE.
-    const double dt = cv::norm(tIn - tvecSmooth_);
+    const double dTrans = cv::norm(tIn - tvecSmooth_);
     const double dAngle = quatAngleDeg(qIn, quatSmooth_);
-    if (dt > maxTranslationJump_ || dAngle > maxAngleJumpDeg_) {
+    if (dTrans > maxTranslationJump_ || dAngle > maxAngleJumpDeg_) {
       rejectedCount_++;
 
       // Escape hatch : au bout de N rejets consécutifs, on considère que ce n'est pas
@@ -230,9 +230,10 @@ namespace reva {
 
     // Pose acceptée : translation EMA + rotation SLERP.
     rejectedCount_ = 0;
-    cv::addWeighted(tIn, translationAlpha_, tvecSmooth_, 1.0 - translationAlpha_,
-                    0.0, tvecSmooth_);
-    quatSmooth_ = slerp(quatSmooth_, qIn, rotationAlpha_);
+    const double aT = 1.0 - std::exp(-dt / translationTau_);
+    const double aR = 1.0 - std::exp(-dt / rotationTau_);
+    cv::addWeighted(tIn, aT, tvecSmooth_, 1.0 - aT, 0.0, tvecSmooth_);
+    quatSmooth_ = slerp(quatSmooth_, qIn, aR);
 
     tvecOut = tvecSmooth_.clone();
     rvecOut = quatToRvec(quatSmooth_);

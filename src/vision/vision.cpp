@@ -9,63 +9,84 @@
 
 namespace reva {
 
-  VisionProcessor::VisionProcessor(std::string videopath, std::string camPath,
-                                   bool mirrored){
-    this->mirrored_ = mirrored;
-    this->cap = cv::VideoCapture(videopath);
+  namespace {
+
+    // "3" ou "/dev/video3" -> 3 ; -1 si la source est un fichier.
+    int cameraIndex(const std::string& source) {
+      const std::string prefix = "/dev/video";
+      const std::string num =
+          source.compare(0, prefix.size(), prefix) == 0 ? source.substr(prefix.size()) : source;
+      if (num.empty() || num.size() > 3) return -1;
+      for (char c : num)
+        if (c < '0' || c > '9') return -1;
+      return std::atoi(num.c_str());
+    }
+
+  }
+
+  VisionProcessor::VisionProcessor(const std::string& source, const std::string& camPath,
+                                   bool mirrored) : mirrored_(mirrored) {
+    const int index = cameraIndex(source);
+    this->live_ = index >= 0;
+    if (this->live_) {
+      this->cap.open(index);
+      // Une seule image en tampon : on veut la plus récente, pas une file de retard.
+      this->cap.set(cv::CAP_PROP_BUFFERSIZE, 1);
+    } else {
+      this->cap.open(source);
+    }
     if (!this->cap.isOpened()) {
-      std::cerr << "Le fichier :" << videopath << " n'est pas lisible ou n'existe pas." << std::endl;
+      std::cerr << "Impossible d'ouvrir la source video : " << source << std::endl;
       exit(1);
     }
     loadCameraCalibration(camPath);
   }
 
-  VisionProcessor::VisionProcessor(int webcamid, std::string camPath, bool mirrored){
-    this->mirrored_ = mirrored;
-    this->cap = cv::VideoCapture(webcamid);
-    if (!this->cap.isOpened()) {
-      std::cerr << "Impossible de recuperer le flux de la webcam :" << webcamid << std::endl;
-      exit(1);
+  cv::Mat VisionProcessor::prepare(const cv::Mat& raw) const {
+    cv::Mat out = raw;
+    const int side = std::max(raw.cols, raw.rows);
+    if (side > maxWorkingSide) {
+      const double s = (double)maxWorkingSide / side;
+      cv::resize(raw, out, cv::Size(), s, s, cv::INTER_AREA);
     }
-    loadCameraCalibration(camPath);
+    // Vue miroir : comme un vrai miroir, le côté droit du joueur apparaît à droite
+    // de l'écran. Corrige aussi la correspondance gauche/droite du tilt.
+    if (this->mirrored_) {
+      cv::Mat flipped;
+      cv::flip(out, flipped, 1);
+      out = flipped;
+    }
+    return out;
   }
 
   void VisionProcessor::loadCameraCalibration(const std::string& camPath){
     this->fps = this->cap.get(cv::CAP_PROP_FPS);
-    this->delay = this->fps > 0 ? (int)(1000.0 / this->fps) : 30;
 
     cv::Mat frame;
-    this->cap.read(frame);
-    if (frame.rows > LARGECONST || frame.cols > LARGECONST)
-      cv::resize(frame, frame, cv::Size(), REDUCTIONFACTOR, REDUCTIONFACTOR);
-
+    if (!this->cap.read(frame) || frame.empty()) {
+      std::cerr << "La source video ne fournit aucune image." << std::endl;
+      exit(1);
+    }
     // Taille des images APRÈS réduction : c'est elle que K doit décrire.
-    this->frameSize = frame.size();
+    this->frameSize = prepare(frame).size();
     if (!loadCameraParams(camPath, this->cam, this->frameSize, this->mirrored_)){
       std::cerr << "Impossible de charger les parametres de la camera :" << camPath << std::endl;
       exit(1);
     }
-    std::cout << "K =\n" << this->cam.K << "\ndist = " << this->cam.dist << std::endl;
-    std::cout << "Video Params : \n "
-      << "width : " << frame.cols << "\n "
-      << "hight : " << frame.rows << "\n "
-      << std::endl;
+    std::cout << "Source " << frame.size() << " -> travail " << this->frameSize
+              << " @ " << this->fps << " fps\nK =\n" << this->cam.K
+              << "\ndist = " << this->cam.dist << std::endl;
   }
 
   cv::Mat VisionProcessor::getFrame(){
     cv::Mat frame;
     if (!this->cap.read(frame)) {
+      if (this->live_) return cv::Mat();
       // Fin de la vidéo : on revient au début et on retente une lecture.
       this->cap.set(cv::CAP_PROP_POS_FRAMES, 0);
       if (!this->cap.read(frame)) return cv::Mat();
     }
-    if (frame.rows > LARGECONST || frame.cols > LARGECONST)
-      cv::resize(frame, frame, cv::Size(), REDUCTIONFACTOR, REDUCTIONFACTOR);
-    // Vue miroir : comme un vrai miroir, le côté droit du joueur apparaît à droite
-    // de l'écran. Corrige aussi la correspondance gauche/droite du tilt.
-    if (this->mirrored_)
-      cv::flip(frame, frame, 1);
-    return frame;
+    return prepare(frame);
   }
 
   cv::Mat VisionProcessor::getPaperMask(const cv::Mat& frame, cv::Point seed, int saturation, int step){
@@ -97,10 +118,6 @@ namespace reva {
 
   cv::Size VisionProcessor::getFrameSize() const {
     return this->frameSize;
-  }
-
-  int VisionProcessor::getDelay() const {
-    return this->delay;
   }
 
 }

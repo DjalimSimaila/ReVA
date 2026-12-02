@@ -4,8 +4,13 @@
 #include <iostream>
 #include <vector>
 
-int main()
+// Usage : ./calibrate [dossier_images] [sortie.yaml]
+// Une calibration par caméra ET par mode (webcam, DroidCam...).
+int main(int argc, char* argv[])
 {
+    const std::string imageDir = argc > 1 ? argv[1] : "images";
+    const std::string outPath = argc > 2 ? argv[2] : "camera_calibration.yaml";
+
     const cv::Size boardSize(13, 9);
 
     const cv::TermCriteria criteria(
@@ -16,9 +21,10 @@ int main()
 
     std::vector<cv::Point3f> objp;
 
-    for (int j = 0; j < 13; ++j)
+    // Même ordre que findChessboardCorners : ligne par ligne, boardSize.width par ligne.
+    for (int j = 0; j < boardSize.height; ++j)
     {
-        for (int i = 0; i < 9; ++i)
+        for (int i = 0; i < boardSize.width; ++i)
         {
             objp.emplace_back(
                 static_cast<float>(i),
@@ -33,7 +39,7 @@ int main()
     std::vector<std::vector<cv::Point2f>> imgpoints;
 
     std::vector<cv::String> images;
-    cv::glob("images/*.jpg", images);
+    cv::glob(imageDir + "/*.jpg", images);
 
     cv::Size imageSize; 
 
@@ -81,6 +87,13 @@ int main()
     }
 
     cv::destroyAllWindows();
+    std::cout << "Damier trouve sur " << imgpoints.size() << "/" << images.size()
+              << " images" << std::endl;
+    if (imgpoints.size() < 3)
+    {
+        std::cerr << "Pas assez d'images exploitables." << std::endl;
+        return 1;
+    }
     cv::Mat cameraMatrix;             // mtx
     cv::Mat distCoeffs;               // dist
     std::vector<cv::Mat> rvecs;       // rvecs
@@ -94,7 +107,20 @@ int main()
         rvecs, 
         tvecs
     );
-    cv::FileStorage fs("camera_calibration.yaml", cv::FileStorage::WRITE);
+    std::cout << "Erreur RMS : " << ret << " px (viser < 1)\n" << cameraMatrix << std::endl;
+    if (ret > 1.0)
+        std::cerr << "ATTENTION : calibration mauvaise, ne pas l'utiliser." << std::endl;
+
+    cv::FileStorage fs(outPath, cv::FileStorage::WRITE);
+    if (!fs.isOpened())
+    {
+        std::cerr << "Impossible d'ecrire " << outPath << std::endl;
+        return 1;
+    }
+    // Résolution de calibration : nécessaire pour mettre K à l'échelle.
+    fs << "image_width" << imageSize.width;
+    fs << "image_height" << imageSize.height;
+    fs << "rms" << ret;
     fs << "camera_matrix" << cameraMatrix;
     fs << "distortion_coefficients" << distCoeffs;
     fs.release();

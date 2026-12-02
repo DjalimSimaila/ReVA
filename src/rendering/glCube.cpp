@@ -10,10 +10,13 @@
 #include <opencv2/imgproc.hpp>
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdlib>
 #include <deque>
 #include <iostream>
+#include <set>
 #include <string>
+#include <vector>
 
 #include "game/game.hpp"
 #include "rendering/renderer.hpp"
@@ -135,6 +138,7 @@ GLint spriteMvpLoc = -1, spriteTintLoc = -1, spriteTextureLoc = -1;
 bool rhythmReady = false;
 
 SpriteTex noteTex[4];
+SpriteTex holdBodyTex, holdTailTex;
 SpriteTex judgeTex[4];
 SpriteTex judgePressedTex[4];
 SpriteTex judgementTex[5];   // Perfect, Great, Good, Bad, Miss
@@ -146,12 +150,19 @@ const reva::TiltDetector* tiltPtr = nullptr;
 double gameNow = 0.0;
 
 // Entrées clavier (remplies par le callback GLFW, consommées par main).
-std::deque<int> tapQueue;
+struct KeyEvent { int dir; bool press; };
+std::deque<KeyEvent> tapQueue;
 std::array<bool, 4> keyHeld = {false, false, false, false};
 bool resetRequested = false;
 bool passthroughToggleRequested = false;
 bool pauseToggleRequested = false;
 bool tiltPlaneToggleRequested = false;
+std::set<int> pressedKeys;   // autres touches, lues par glPollKey
+
+// HUD texte (plein écran, par-dessus la scène) : redessiné seulement s'il change.
+std::vector<std::string> hudLines;
+bool hudDirty = false;
+SpriteTex hudTex;
 
 // Mapping des directions validé sur les assets :
 // les PNG Arrow-note/<dir>.png sont DÉJÀ orientés et colorés par direction.
@@ -375,19 +386,72 @@ void rhythmKeyCallback(GLFWwindow*, int key, int, int action, int) {
 
   if (dir >= 0) {
     if (action == GLFW_PRESS) {
-      tapQueue.push_back(dir);
+      tapQueue.push_back({dir, true});
       keyHeld[dir] = true;
     } else if (action == GLFW_RELEASE) {
+      tapQueue.push_back({dir, false});
       keyHeld[dir] = false;
     }
     return;
   }
 
   if (action != GLFW_PRESS) return;
+  pressedKeys.insert(key);
   if (key == GLFW_KEY_R) resetRequested = true;
   if (key == GLFW_KEY_P) passthroughToggleRequested = true;
   if (key == GLFW_KEY_SPACE) pauseToggleRequested = true;
   if (key == GLFW_KEY_T) tiltPlaneToggleRequested = true;
+}
+
+// Texte du HUD -> texture RGBA de la taille de la fenêtre (cv::putText : ASCII seul).
+void uploadHud(int w, int h) {
+  cv::Mat rgba(h, w, CV_8UC4, cv::Scalar(0, 0, 0, 0));
+  const double scale = h / 480.0 * 0.8;
+  const int step = (int)(36 * h / 480.0);
+  int y = h / 2 - step * ((int)hudLines.size() - 1) / 2;
+  for (const std::string& line : hudLines) {
+    int base = 0;
+    const cv::Size s = cv::getTextSize(line, cv::FONT_HERSHEY_SIMPLEX, scale, 2, &base);
+    const cv::Point org((w - s.width) / 2, y);
+    cv::rectangle(rgba, org + cv::Point(-8, base + 2),
+                  org + cv::Point(s.width + 8, -s.height - 6),
+                  cv::Scalar(0, 0, 0, 170), cv::FILLED);
+    cv::putText(rgba, line, org, cv::FONT_HERSHEY_SIMPLEX, scale,
+                cv::Scalar(255, 255, 255, 255), 2);
+    y += step;
+  }
+  cv::flip(rgba, rgba, 0);
+
+  if (!hudTex.id) {
+    glGenTextures(1, &hudTex.id);
+    glBindTexture(GL_TEXTURE_2D, hudTex.id);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  }
+  glBindTexture(GL_TEXTURE_2D, hudTex.id);
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data);
+  hudDirty = false;
+}
+
+void drawHud(int w, int h) {
+  if (hudLines.empty() || !rhythmReady) return;
+  if (hudDirty) uploadHud(w, h);
+  glUseProgram(spriteProgram);
+  glActiveTexture(GL_TEXTURE0);
+  glBindTexture(GL_TEXTURE_2D, hudTex.id);
+  glUniform1i(spriteTextureLoc, 0);
+  glUniform3f(spriteTintLoc, 1.f, 1.f, 1.f);
+  const glm::mat4 full = glm::scale(glm::mat4(1.f), glm::vec3(2.f, 2.f, 1.f));
+  glUniformMatrix4fv(spriteMvpLoc, 1, GL_FALSE, glm::value_ptr(full));
+  glEnable(GL_BLEND);
+  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+  glDisable(GL_DEPTH_TEST);
+  glBindVertexArray(spriteVao);
+  glDrawArrays(GL_TRIANGLES, 0, 6);
+  glBindVertexArray(0);
+  glEnable(GL_DEPTH_TEST);
+  glDisable(GL_BLEND);
 }
 
 glm::mat4 projectionFromK(const cv::Mat& K, int W, int H, float near, float far) {
@@ -491,6 +555,10 @@ bool glRhythmInit() {
     ok &= glTexLoad("../assets/Arrows-judge/" + d + "-pressed.png",
                     &judgePressedTex[i].id, &judgePressedTex[i].w, &judgePressedTex[i].h);
   }
+  ok &= glTexLoad("../assets/Arrow-note/LNB.png",
+                  &holdBodyTex.id, &holdBodyTex.w, &holdBodyTex.h);
+  ok &= glTexLoad("../assets/Arrow-note/lnt.png",
+                  &holdTailTex.id, &holdTailTex.w, &holdTailTex.h);
   for (int i = 0; i < 5; ++i)
     ok &= glTexLoad("../assets/mania-judge/" + std::string(judgementFiles[i]),
                     &judgementTex[i].id, &judgementTex[i].w, &judgementTex[i].h);
@@ -567,7 +635,9 @@ void glRhythmDraw(const reva::RhythmGame& game, const reva::TiltDetector* tilt,
   for (const reva::Note& n : game.notes()) {
     if (n.judged || n.dir < 0 || n.dir > 3) continue;
     double progress = 1.0 - (n.hitTime - nowSec) / approach;
-    if (progress < 0.0 || progress > 1.2) continue;
+    if (progress < 0.0) continue;
+    if (n.holding) progress = std::min(progress, 1.0);  // la tête attend au centre
+    else if (progress > 1.2) continue;
 
     float sx = 0.f, sy = 0.f;
     switch (n.dir) {
@@ -578,6 +648,36 @@ void glRhythmDraw(const reva::RhythmGame& game, const reva::TiltDetector* tilt,
     }
     const float x = sx * (float)(1.0 - progress);
     const float y = sy * (float)(1.0 - progress);
+
+    if (n.isHold()) {
+      // Corps + queue, de la tête vers le bord d'où vient la note. Le long de l'axe,
+      // a = distance au centre : 1 au spawn, 0 au centre.
+      const double tailProgress =
+          std::max(0.0, std::min(1.0, 1.0 - (n.endTime - nowSec) / approach));
+      const float spawnDist = std::max(std::fabs(sx), std::fabs(sy));
+      const float ux = sx / spawnDist, uy = sy / spawnDist;
+      const float headD = spawnDist * (float)(1.0 - progress);
+      const float tailD = spawnDist * (float)(1.0 - tailProgress);
+      const float len = tailD - headD;
+      if (len > 1.f) {
+        // Pointe de lnt.png vers le bas (-Y) : on la tourne vers l'extérieur.
+        const float rot[4] = {180.f, 0.f, -90.f, 90.f};
+        // Relâchée (délai de grâce) : grisée.
+        const glm::vec3 tint = n.releasedAt >= 0.0 ? glm::vec3(0.45f) : white;
+        const float BODY_W = 38.f;
+        // La queue n'est visible qu'une fois entrée ; avant, le corps sort du bord.
+        const float tailLen = tailProgress > 0.0
+            ? std::min(len, BODY_W * (float)holdTailTex.h / (float)holdTailTex.w) : 0.f;
+        const float bodyLen = len - tailLen;
+        const float bodyC = headD + bodyLen * 0.5f, tailC = tailD - tailLen * 0.5f;
+        if (bodyLen > 0.f)
+          drawSprite(holdBodyTex, ux * bodyC, uy * bodyC, Z_NOTE, BODY_W, bodyLen,
+                     rot[n.dir], tint);
+        if (tailLen > 0.f)
+          drawSprite(holdTailTex, ux * tailC, uy * tailC, Z_NOTE, BODY_W, tailLen,
+                     rot[n.dir], tint);
+      }
+    }
     drawSprite(noteTex[n.dir], x, y, Z_NOTE,
                NOTE_SIZE, NOTE_SIZE, 0.f, white);
   }
@@ -630,6 +730,12 @@ void glRhythmClose() {
   for (int i = 0; i < 10; ++i)
     if (digitTex[i].id) glDeleteTextures(1, &digitTex[i].id);
   if (whiteTex.id) glDeleteTextures(1, &whiteTex.id);
+  for (SpriteTex* t : {&holdBodyTex, &holdTailTex}) {
+    if (t->id) glDeleteTextures(1, &t->id);
+    t->id = 0;
+  }
+  if (hudTex.id) glDeleteTextures(1, &hudTex.id);
+  hudTex.id = 0;
 
   if (spriteVbo) glDeleteBuffers(1, &spriteVbo);
   if (spriteVao) glDeleteVertexArrays(1, &spriteVao);
@@ -647,9 +753,10 @@ void glRhythmClose() {
   rhythmReady = false;
 }
 
-bool glRhythmPollTap(int* dirOut) {
+bool glRhythmPollTap(int* dirOut, bool* pressOut) {
   if (tapQueue.empty()) return false;
-  if (dirOut) *dirOut = tapQueue.front();
+  if (dirOut) *dirOut = tapQueue.front().dir;
+  if (pressOut) *pressOut = tapQueue.front().press;
   tapQueue.pop_front();
   return true;
 }
@@ -676,6 +783,16 @@ bool glPollTiltPlaneToggle() {
   bool requested = tiltPlaneToggleRequested;
   tiltPlaneToggleRequested = false;
   return requested;
+}
+
+bool glPollKey(int key) {
+  return pressedKeys.erase(key) > 0;
+}
+
+void glSetHud(const std::vector<std::string>& lines) {
+  if (lines == hudLines) return;
+  hudLines = lines;
+  hudDirty = true;
 }
 
 void glCubeToggleTiltPlane() {
@@ -716,7 +833,7 @@ bool glCubeInit(const CameraParams& cam, cv::Size size) {
   }
   glfwMakeContextCurrent(window);  
   glfwSetKeyCallback(window, rhythmKeyCallback);
-  glfwSwapInterval(0);             
+  glfwSwapInterval(1);  // le rendu suit l'écran, plus la caméra
 
   glewExperimental = GL_TRUE;
   if (glewInit() != GLEW_OK) {
@@ -830,6 +947,8 @@ bool glCubeDraw(bool found, const cv::Mat& rvec, const cv::Mat& tvec) {
 
   // Plan de référence du tilt + axes de la feuille, toujours visibles par-dessus.
   if (hasPose && tiltPlaneEnabled) drawTiltReference();
+
+  drawHud(fbW, fbH);
 
   glfwSwapBuffers(window); 
   glfwPollEvents();     

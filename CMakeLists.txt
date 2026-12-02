@@ -1,8 +1,16 @@
 cmake_minimum_required(VERSION 3.10)
 project(CoursOpenCv)
 
-file(GLOB_RECURSE SRC src/*)
-file(GLOB_RECURSE HEADERS include/*)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# Sans type explicite, CMake compile en -O0.
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
+endif()
+
+file(GLOB_RECURSE SRC src/*.cpp)
+file(GLOB_RECURSE HEADERS include/*.hpp)
 
 add_executable(CoursOpenCv ${LIB_HEADERS} ${HEADERS} ${SRC})
 
@@ -15,13 +23,23 @@ find_package(nlohmann_json QUIET)
 
 set(OpenGL_GL_PREFERENCE GLVND)  
 find_package(OpenGL REQUIRED)
+find_package(Threads REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GLFW REQUIRED glfw3)
 pkg_check_modules(GLEW REQUIRED glew)
 
 target_link_directories(CoursOpenCv PUBLIC .)
-target_link_libraries(CoursOpenCv ${OpenCV_LIBS} ${GLFW_LINK_LIBRARIES} ${GLEW_LINK_LIBRARIES} OpenGL::GL)
+target_link_libraries(CoursOpenCv ${OpenCV_LIBS} ${GLFW_LINK_LIBRARIES} ${GLEW_LINK_LIBRARIES} OpenGL::GL Threads::Threads ${CMAKE_DL_LIBS} m)
 if(nlohmann_json_FOUND)
   target_link_libraries(CoursOpenCv nlohmann_json::nlohmann_json)
 endif()
 target_include_directories(CoursOpenCv PUBLIC include ${OpenCV_INCLUDE_DIRS} ${GLFW_INCLUDE_DIRS} ${GLEW_INCLUDE_DIRS})
+
+# Tests de la logique (tilt, pose, horloge, partie) : ni caméra ni fenêtre.
+enable_testing()
+add_executable(reva_tests tests/tests.cpp
+  src/game/game.cpp src/game/session.cpp
+  src/pose/pose.cpp src/pose/tilt.cpp)
+target_include_directories(reva_tests PRIVATE include ${OpenCV_INCLUDE_DIRS})
+target_link_libraries(reva_tests ${OpenCV_LIBS})
+add_test(NAME reva_tests COMMAND reva_tests)

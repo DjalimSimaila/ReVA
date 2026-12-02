@@ -5,6 +5,7 @@
 #include <array>
 #include <opencv2/core.hpp>
 #include <string>
+#include <vector>
 
 #include "pose/pose.hpp"
 
@@ -28,6 +29,12 @@ bool glPollPassthroughToggle();  // touche P
 bool glPollPauseToggle();        // touche Espace
 bool glPollTiltPlaneToggle();    // touche T
 
+// Autre touche (code GLFW) pressée depuis le dernier appel.
+bool glPollKey(int key);
+
+// Lignes de texte (ASCII) centrées par-dessus la scène ; vide = rien.
+void glSetHud(const std::vector<std::string>& lines);
+
 // Affiche/masque le plan de référence du tilt et les axes de la feuille.
 void glCubeToggleTiltPlane();
 bool glCubeTiltPlaneEnabled();
@@ -45,7 +52,7 @@ void glRhythmDraw(const reva::RhythmGame& game, const reva::TiltDetector* tilt,
 void glRhythmClose();
 
 // Entrées clavier (callback GLFW) : taps en file d'attente + état des touches.
-bool glRhythmPollTap(int* dirOut);
+bool glRhythmPollTap(int* dirOut, bool* pressOut);
 bool glRhythmPollReset();
 void glRhythmKeyStates(std::array<bool, 4>& out);
 

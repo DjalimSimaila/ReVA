@@ -12,8 +12,8 @@ namespace reva {
   class PoseSmoother {
     public:
       PoseSmoother(double cornerThresholdRatio = 0.40,
-                   double translationAlpha = 0.45,
-                   double rotationAlpha = 0.50,
+                   double translationTau = 0.055,
+                   double rotationTau = 0.048,
                    double maxTranslationJump = 300.0,
                    double maxAngleJumpDeg = 35.0);
 
@@ -27,8 +27,13 @@ namespace reva {
       void setPreviousCorners(const std::vector<cv::Point2f>& corners);
 
       // Lissage de la pose. À n'appeler que si la feuille a été trouvée.
+      // dt : temps depuis la frame précédente (s) ; les constantes de temps (tau) rendent
+      // le lissage indépendant du framerate.
       void smooth(const cv::Mat& rvecIn, const cv::Mat& tvecIn,
-                  cv::Mat& rvecOut, cv::Mat& tvecOut);
+                  cv::Mat& rvecOut, cv::Mat& tvecOut, double dt = 1.0 / 30.0);
+
+      // Oublie coins et pose : la prochaine feuille repart de l'ordre écran.
+      void reset() { prevCorners_.clear(); resetPose(); }
 
       // Signale une frame sans détection : la prochaine pose sera acceptée sans rejet.
       void markLost();
@@ -39,7 +44,7 @@ namespace reva {
       // Au-delà de ce nombre de rejets d'affilée, on resynchronise sur la pose brute :
       // évite un deadlock si le PnP a changé de solution (miroir) ou si la feuille a
       // bougé très vite (l'état lissé resterait sinon figé pour toujours).
-      static constexpr int maxConsecutiveRejections = 5;
+      static constexpr int maxConsecutiveRejections = 3;
 
       const std::vector<cv::Point2f>& previousCorners() const { return prevCorners_; }
       bool hasPreviousCorners() const { return prevCorners_.size() == 4; }
@@ -58,8 +63,8 @@ namespace reva {
       void resetPose();
 
       double cornerThresholdRatio_;
-      double translationAlpha_;
-      double rotationAlpha_;
+      double translationTau_;
+      double rotationTau_;
       double maxTranslationJump_;
       double maxAngleJumpDeg_;
 

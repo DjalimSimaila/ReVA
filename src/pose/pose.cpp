@@ -12,6 +12,67 @@
 #include <opencv2/calib3d.hpp>
 #endif
 
+namespace {
+
+  // Passe K (calibrée en calib) à la résolution de travail frame.
+  // Les fx/fy/cx/cy sont en pixels : ils n'ont de sens qu'à une résolution donnée.
+  void scaleIntrinsics(CameraParams& cam, cv::Size calib, cv::Size frame) {
+    cv::Mat& K = cam.K;
+
+    // Vidéo portrait alors que la calibration est en paysage (ou l'inverse) : image
+    // tournée de 90°. Le sens est inconnu : on suppose horaire (cx' = H - cy), et on
+    // annule la distorsion tangentielle, qui dépendrait de ce sens.
+    if ((calib.width > calib.height) != (frame.width > frame.height)) {
+      std::cerr << "Calibration " << calib << " vs image " << frame
+                << " : orientation differente, K tournee de 90 deg (approx.)." << std::endl;
+      std::swap(K.at<double>(0, 0), K.at<double>(1, 1));
+      const double cx = K.at<double>(0, 2), cy = K.at<double>(1, 2);
+      K.at<double>(0, 2) = calib.height - cy;
+      K.at<double>(1, 2) = cx;
+      if (cam.dist.total() >= 4) cam.dist.at<double>(0, 2) = cam.dist.at<double>(0, 3) = 0.0;
+      calib = cv::Size(calib.height, calib.width);
+    }
+
+    const double sx = (double)frame.width / calib.width;
+    const double sy = (double)frame.height / calib.height;
+
+    if (std::fabs(sx / sy - 1.0) < 0.02) {
+      // Même ratio : simple mise à l'échelle.
+      K.at<double>(0, 0) *= sx;
+      K.at<double>(0, 2) *= sx;
+      K.at<double>(1, 1) *= sy;
+      K.at<double>(1, 2) *= sy;
+      return;
+    }
+
+    // Ratio différent (16:9 -> 4:3...) : on suppose un recadrage centré, sans étirement.
+    std::cerr << "Calibration " << calib << " vs image " << frame
+              << " : ratio different, recadrage centre suppose. Recalibrez cette camera"
+                 " a sa resolution d'utilisation." << std::endl;
+    const double s = std::max(sx, sy);
+    K.at<double>(0, 0) *= s;
+    K.at<double>(1, 1) *= s;
+    K.at<double>(0, 2) = (K.at<double>(0, 2) - calib.width * 0.5) * s + frame.width * 0.5;
+    K.at<double>(1, 2) = (K.at<double>(1, 2) - calib.height * 0.5) * s + frame.height * 0.5;
+  }
+
+  // Angle (rad) entre deux rotations. Ne PAS comparer les rvec directement : feuille
+  // face caméra, la rotation vaut ~180 deg et rvec saute de +pi à -pi.
+  double rotationAngle(const cv::Mat& rvecA, const cv::Mat& rvecB) {
+    cv::Mat Ra, Rb;
+    cv::Rodrigues(rvecA, Ra);
+    cv::Rodrigues(rvecB, Rb);
+    const double c = (Ra.dot(Rb) - 1.0) * 0.5;  // trace(Ra^T Rb) = <Ra, Rb>
+    return std::acos(std::max(-1.0, std::min(1.0, c)));
+  }
+
+  // Deux solutions IPPE sont jugées ambiguës si leurs erreurs de reprojection sont
+  // indiscernables au bruit près : err <= ratio * min + marge (px).
+  constexpr double AMBIGUITY_RATIO = 1.5;
+  constexpr double AMBIGUITY_MARGIN_PX = 0.3;
+
+}
+
 bool loadCameraParams(const std::string& path, CameraParams& cam, cv::Size frameSize,
                       bool mirrored) {
   cv::FileStorage fs(path, cv::FileStorage::READ);
@@ -27,7 +88,18 @@ bool loadCameraParams(const std::string& path, CameraParams& cam, cv::Size frame
   cam.dist.convertTo(cam.dist, CV_64F);
   cam.dist = cam.dist.reshape(1, 1);  // 1xN, pour indexer p1/p2 sans ambiguïté
 
-  // Le miroir doit rester APRÈS une éventuelle mise à l'échelle de K sur frameSize.
+  if (frameSize.area() > 0) {
+    int calibW = 0, calibH = 0;
+    fs["image_width"] >> calibW;
+    fs["image_height"] >> calibH;
+    if (calibW > 0 && calibH > 0)
+      scaleIntrinsics(cam, cv::Size(calibW, calibH), frameSize);
+    else
+      std::cerr << path << " : image_width/image_height absents, K utilisee sans mise a"
+                   " l'echelle." << std::endl;
+  }
+
+  // Le miroir doit rester APRÈS la mise à l'échelle de K sur frameSize.
   // Vue miroir (flip horizontal des images) : les intrinsèques doivent suivre.
   //  * cx' = W - cx, avec W = largeur de travail (frameSize.width, post-resize).
   //    (À 1 px près selon la convention pixel-centre ; on suit la formule W - cx.)
@@ -85,20 +157,10 @@ std::vector<cv::Point3f> a4ObjectPoints(float w, float h) {
 bool estimatePose(const std::vector<cv::Point2f>& imgPts, const CameraParams& cam,
                   cv::Mat& rvec, cv::Mat& tvec, double* reprojErr,
                   const cv::Mat* prevRvec, const cv::Mat* prevTvec,
-                  SheetFrame* sheetFrame) {
+                  const SheetFrame& sheet) {
   if (imgPts.size() != 4) return false;
 
-  // Ordre attendu : TL, TR, BR, BL image. L'orientation suit l'ÉCRAN : si l'arête
-  // "horizontale" (TL->TR) est plus longue que la "verticale" (TR->BR), on est en
-  // paysage. Près de 45° la bascule peut osciller ; elle suit l'écran, pas la feuille.
-  const double topEdge = cv::norm(imgPts[1] - imgPts[0]);
-  const double sideEdge = cv::norm(imgPts[2] - imgPts[1]);
-  float w = 297.f, h = 210.f;
-  if (topEdge < sideEdge) {
-    w = 210.f;
-    h = 297.f;
-  }
-  std::vector<cv::Point3f> objPts = a4ObjectPoints(w, h);
+  std::vector<cv::Point3f> objPts = a4ObjectPoints(sheet.w, sheet.h);
 
   // IPPE générique : cible plane quelconque (notre A4 297x210 n'est pas un carré).
   // Il renvoie jusqu'à 2 solutions (ambiguïté plane classique, poses quasi-miroir).
@@ -117,12 +179,13 @@ bool estimatePose(const std::vector<cv::Point2f>& imgPts, const CameraParams& ca
     errs[i] = e / proj.size();
   }
 
-  // Choix de la solution :
-  // - si une pose précédente est fournie, on privilégie la CONTINUITÉ ;
-  // - sinon on prend la plus faible erreur de reprojection.
-  // Métrique de continuité : ||delta rvec|| + ||delta tvec|| / 300 mm.
-  // La norme du delta de Rodrigues n'est pas une distance de rotation exacte, mais
-  // c'est une borne suffisante pour comparer deux poses proches (documenté).
+  // Choix de la solution : la REPROJECTION d'abord. La continuité avec la pose
+  // précédente ne départage que les solutions ambiguës (feuille quasi face caméra) ;
+  // utilisée seule, elle reste verrouillée sur la solution miroir.
+  double minErr = std::numeric_limits<double>::max();
+  for (int i = 0; i < n; ++i)
+    if (tvecs[i].at<double>(2) > 0) minErr = std::min(minErr, errs[i]);
+
   const bool usePrev = prevRvec && prevTvec &&
                        !prevRvec->empty() && !prevTvec->empty();
 
@@ -133,9 +196,9 @@ bool estimatePose(const std::vector<cv::Point2f>& imgPts, const CameraParams& ca
 
     double score = errs[i];
     if (usePrev) {
-      const double drot = cv::norm(rvecs[i] - *prevRvec);
-      const double dtrans = cv::norm(tvecs[i] - *prevTvec);
-      score = drot + dtrans / 300.0;
+      if (errs[i] > AMBIGUITY_RATIO * minErr + AMBIGUITY_MARGIN_PX) continue;
+      score = rotationAngle(rvecs[i], *prevRvec) +
+              cv::norm(tvecs[i] - *prevTvec) / 300.0;
     }
     if (score < bestScore) {
       bestScore = score;
@@ -147,8 +210,22 @@ bool estimatePose(const std::vector<cv::Point2f>& imgPts, const CameraParams& ca
   rvec = rvecs[best].clone();
   tvec = tvecs[best].clone();
   if (reprojErr) *reprojErr = errs[best];
-  if (sheetFrame) *sheetFrame = SheetFrame{w, h};
   return true;
+}
+
+SheetFrame chooseSheetFrame(const std::vector<cv::Point2f>& imgPts, const CameraParams& cam,
+                            double* err, double* otherErr) {
+  const SheetFrame frames[2] = {{297.f, 210.f}, {210.f, 297.f}};
+  double errs[2];
+  for (int i = 0; i < 2; ++i) {
+    cv::Mat r, t;
+    if (!estimatePose(imgPts, cam, r, t, &errs[i], nullptr, nullptr, frames[i]))
+      errs[i] = std::numeric_limits<double>::max();
+  }
+  const int best = errs[0] <= errs[1] ? 0 : 1;
+  if (err) *err = errs[best];
+  if (otherErr) *otherErr = errs[1 - best];
+  return frames[best];
 }
 
 void drawCube(cv::Mat& img, const CameraParams& cam, const cv::Mat& rvec,

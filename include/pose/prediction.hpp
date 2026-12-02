@@ -10,7 +10,7 @@ class PointPredictor{
     void correct(cv::Mat measurement);
     cv::Point2f predict();
   private:
-    cv::KalmanFilter* KF = new cv::KalmanFilter(4, 2, 0, CV_32F);
+    cv::KalmanFilter KF{4, 2, 0, CV_32F};
 };
 
 #endif // !POINT_PREDICTOR

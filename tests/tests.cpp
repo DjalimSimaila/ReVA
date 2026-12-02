@@ -1,0 +1,348 @@
+// Tests sans dépendance : code de retour non nul si un CHECK échoue.
+#include <cmath>
+#include <cstdio>
+#include <opencv2/core.hpp>
+#if CV_VERSION_MAJOR >= 5
+#include <opencv2/3d.hpp>
+#else
+#include <opencv2/calib3d.hpp>
+#endif
+
+#include "game/session.hpp"
+#include "pose/pose.hpp"
+#include "pose/tilt.hpp"
+
+static int failures = 0;
+#define CHECK(c) do { if (!(c)) { std::printf("ECHEC %s:%d %s\n", __FILE__, __LINE__, #c); ++failures; } } while (0)
+
+// rightDeg > 0 : le bord droit (écran) s'éloigne. upDeg > 0 : le bord haut s'éloigne.
+static cv::Mat sheetRvec(double rightDeg, double upDeg) {
+  const double d = CV_PI / 180.0;
+  cv::Mat A, U, rvec;
+  cv::Rodrigues(cv::Vec3d(0, -rightDeg * d, 0), A);
+  cv::Rodrigues(cv::Vec3d(-upDeg * d, 0, 0), U);
+  const cv::Mat facing = (cv::Mat_<double>(3, 3) << 1, 0, 0, 0, -1, 0, 0, 0, -1);
+  cv::Rodrigues(cv::Mat(A * U * facing), rvec);
+  return rvec;
+}
+
+static void calibrate(reva::TiltDetector& t, double& now, double right = 0, double up = 0) {
+  for (int i = 0; i < 40; ++i) t.update(sheetRvec(right, up), now += 1 / 30.0);
+}
+
+static void testTilt() {
+  // Vérifie d'abord le montage : bord droit plus loin (z plus grand) quand right > 0.
+  cv::Mat R;
+  cv::Rodrigues(sheetRvec(20, 0), R);
+  CHECK(R.at<double>(2, 0) > 0.3);
+  cv::Rodrigues(sheetRvec(0, 20), R);
+  CHECK(R.at<double>(2, 1) > 0.3);
+
+  const double poses[4][2] = {{0, 20}, {0, -20}, {-20, 0}, {20, 0}};  // up down left right
+  for (int neutral = 0; neutral < 2; ++neutral)
+    for (int d = 0; d < 4; ++d) {
+      const double n = neutral ? 12.0 : 0.0;  // neutre penché : ne doit rien activer
+      reva::TiltDetector t;
+      double now = 0;
+      calibrate(t, now, 0, n);
+      CHECK(t.calibrated());
+      CHECK(t.activeDir() == -1);
+      for (int i = 0; i < 30; ++i) t.update(sheetRvec(poses[d][0], poses[d][1] + n), now += 1 / 30.0);
+      CHECK(t.activeDir() == d);
+      const auto taps = t.takeTaps();
+      CHECK(taps.size() == 1 && taps[0].dir == d);
+    }
+
+  // Hystérésis : osciller autour de 10 deg ne donne qu'un tap.
+  {
+    reva::TiltDetector t;
+    double now = 0;
+    calibrate(t, now);
+    for (int i = 0; i < 90; ++i) t.update(sheetRvec(10 + (i % 6 < 3 ? 1.5 : -1.5), 0), now += 1 / 30.0);
+    CHECK(t.takeTaps().size() == 1);
+  }
+  // Diagonale : aucune direction.
+  {
+    reva::TiltDetector t;
+    double now = 0;
+    calibrate(t, now);
+    for (int i = 0; i < 30; ++i) t.update(sheetRvec(i * 0.6, i * 0.6), now += 1 / 30.0);
+    CHECK(t.takeTaps().empty());
+  }
+  // Feuille perdue : relâche. Feuille qui bouge : pas de calibration.
+  {
+    reva::TiltDetector t;
+    double now = 0;
+    calibrate(t, now);
+    for (int i = 0; i < 15; ++i) t.update(sheetRvec(20, 0), now += 1 / 30.0);
+    CHECK(t.active(3));
+    for (int i = 0; i < 15; ++i) t.lost(now += 1 / 30.0);
+    CHECK(t.activeDir() == -1);
+
+    reva::TiltDetector m;
+    for (int i = 0; i < 60; ++i) m.update(sheetRvec(30 * std::sin(i * 0.3), 0), now += 1 / 30.0);
+    CHECK(!m.calibrated());
+  }
+  // Latence d'un geste 0 -> 20 deg en 150 ms, date de tap interpolée vs vraie.
+  {
+    reva::TiltDetector t;
+    double now = 0;
+    calibrate(t, now);
+    const double start = now;
+    for (int i = 0; i < 20; ++i) {
+      now += 1 / 30.0;
+      t.update(sheetRvec(std::min(20.0, (now - start) / 0.150 * 20.0), 0), now);
+    }
+    const auto taps = t.takeTaps();
+    CHECK(taps.size() == 1);
+    if (!taps.empty()) {
+      const double lag = taps[0].time - (start + 0.075);
+      std::printf("latence du filtre : %.0f ms\n", lag * 1000);
+      CHECK(lag > -0.01 && lag < 0.05);
+    }
+  }
+}
+
+static void testPose() {
+  CameraParams cam;
+  cam.K = (cv::Mat_<double>(3, 3) << 600, 0, 320, 0, 600, 240, 0, 0, 1);
+  cam.dist = cv::Mat::zeros(1, 5, CV_64F);
+  cv::RNG rng(3);
+  cv::Mat prevR, prevT;
+  int bad = 0, wrongFrame = 0;
+  for (int i = 0; i < 1000; ++i) {
+    const bool portrait = i >= 500;
+    if (i == 500) prevR.release();
+    const SheetFrame sheet{portrait ? 210.f : 297.f, portrait ? 297.f : 210.f};
+    const double right = 30 * std::sin(i * 0.1), up = 20 * std::sin(i * 0.037);
+    const cv::Mat truth = sheetRvec(right, up);
+    std::vector<cv::Point2f> px;
+    cv::projectPoints(a4ObjectPoints(sheet.w, sheet.h), truth, cv::Vec3d(40, 30, 600),
+                      cam.K, cam.dist, px);
+    for (auto& p : px) p += cv::Point2f((float)rng.gaussian(0.5), (float)rng.gaussian(0.5));
+    if (chooseSheetFrame(px, cam).w != sheet.w) ++wrongFrame;
+    cv::Mat r, t;
+    CHECK(estimatePose(px, cam, r, t, nullptr, prevR.empty() ? nullptr : &prevR,
+                       prevR.empty() ? nullptr : &prevT, sheet));
+    cv::Mat Ra, Rb;
+    cv::Rodrigues(r, Ra);
+    cv::Rodrigues(truth, Rb);
+    if ((Ra.dot(Rb) - 1) / 2 < std::cos(10 * CV_PI / 180)) ++bad;
+    prevR = r;
+    prevT = t;
+  }
+  std::printf("pose : %d/1000 a plus de 10 deg, %d/1000 mauvais portrait/paysage\n", bad, wrongFrame);
+  CHECK(bad <= 5);
+  CHECK(wrongFrame == 0);
+}
+
+static std::vector<reva::Note> notes() {
+  return {{1.0, 0, false}, {2.0, 3, false}};
+}
+
+static void testSession() {
+  using S = reva::GameSession;
+  reva::RhythmGame g(notes(), 1.5, reva::RhythmGame::Tap);
+  S s(g);
+  double now = 100.0;
+  auto step = [&](double until, bool found) {
+    while (now < until) {
+      now += 0.02;
+      s.onTracking(found, true, now);
+      s.update(now);
+    }
+  };
+  step(100.1, true);
+  CHECK(s.phase() == S::Play);
+  const double t0 = now - s.songTime(now);  // date du temps musical 0
+
+  // Tap daté 60 ms en retard, compensé : Perfect, même s'il arrive après coup.
+  step(t0 + 1.12, true);
+  s.tap(0, t0 + 1.06, 0.06, S::Tilt);
+  s.release(0, t0 + 1.11, 0.06, S::Tilt);
+  CHECK(g.count(reva::Perfect) == 1);
+
+  // Feuille perdue à 1.5 : aucun Miss, la partie attend à 1.5.
+  step(t0 + 1.5, true);
+  step(t0 + 5.0, false);
+  CHECK(s.phase() == S::Lost);
+  CHECK(g.count(reva::Miss) == 0);
+  CHECK(std::fabs(s.songTime(now) - 1.5) < 0.05);
+
+  // Retour, décompte, puis la seconde note passe : Miss, et fin.
+  step(now + 0.7, true);
+  CHECK(s.phase() == S::Play);
+  CHECK(s.clock().countdown(now) > 0.5);
+  step(now + 4.5, true);
+  CHECK(g.count(reva::Miss) == 1);
+  CHECK(s.phase() == S::Finished);
+
+  s.restart();
+  CHECK(s.phase() == S::WaitSheet && g.score() == 0);
+
+  // Pause : le temps se fige, et un tap pendant la pause ne compte pas.
+  step(now + 0.1, true);
+  step(now + 2.5, true);
+  s.togglePause(now);
+  const double frozen = s.songTime(now);
+  s.tap(0, now, 0.0, S::Keyboard);
+  step(now + 3.0, true);
+  CHECK(s.phase() == S::Paused && std::fabs(s.songTime(now) - frozen) < 1e-9);
+  s.togglePause(now);
+  CHECK(s.phase() == S::Play);
+
+  // Échec : PV à zéro.
+  std::vector<reva::Note> many;
+  for (int i = 0; i < 30; ++i) many.push_back({0.1 * i, 0, false});
+  reva::RhythmGame g2(many, 1.5, reva::RhythmGame::Tap);
+  S s2(g2);
+  now = 10.0;
+  while (now < 20.0) {
+    now += 0.02;
+    s2.onTracking(true, true, now);
+    s2.update(now);
+  }
+  CHECK(s2.phase() == S::Failed);
+}
+
+static void testHolds() {
+  using G = reva::RhythmGame;
+  const std::vector<reva::Note> hold = {{1.0, 0, false, 2.0}};
+  auto run = [](G& g, double from, double to) {
+    for (double t = from; t <= to; t += 0.01) g.update(t);
+  };
+  auto start = [&](G& g) { run(g, 0, 1.0); g.tap(0, 1.0); };
+
+  { G g(hold, 1.5, G::Tap); start(g); run(g, 1.0, 1.9);           // tenu jusqu'au bout
+    CHECK(g.notes()[0].holding && !g.finished());
+    run(g, 1.9, 2.1); CHECK(g.count(reva::Perfect) == 2 && g.finished()); }
+  { G g(hold, 1.5, G::Tap); start(g); run(g, 1.0, 1.4); g.release(0, 1.4); run(g, 1.4, 2.1);  // trop tôt
+    CHECK(g.count(reva::Miss) == 1 && g.count(reva::Perfect) == 1 && g.combo() == 0); }
+  { G g(hold, 1.5, G::Tap); start(g); g.release(0, 1.4); run(g, 1.4, 1.5); g.tap(0, 1.5);     // repris
+    run(g, 1.5, 2.1); CHECK(g.count(reva::Perfect) == 2); }
+  { G g(hold, 1.5, G::Tap); start(g); g.release(0, 1.82); run(g, 1.82, 2.1);                  // un peu tôt
+    CHECK(g.count(reva::Good) == 1 && g.count(reva::Miss) == 0); }
+  { G g(hold, 1.5, G::Tap); run(g, 0, 2.1);                                                   // jamais pris
+    CHECK(g.count(reva::Miss) == 2 && g.hp() == 92 && g.finished()); }
+  { G g(hold, 1.5, G::Tap); start(g); g.release(3, 1.4); run(g, 1.4, 2.1);                    // autre direction
+    CHECK(g.count(reva::Perfect) == 2); }
+  { G g(hold, 1.5, G::Tap); start(g); g.reset(); CHECK(!g.notes()[0].holding && !g.finished()); }
+
+  // Pause pendant un hold : tenu à la reprise -> Perfect ; relâché en pause -> Miss.
+  // Feuille perdue : rembobinée, rien n'est cassé si on reprend pendant le décompte.
+  using S = reva::GameSession;
+  for (int mode = 0; mode < 4; ++mode) {
+    G g(hold, 1.5, G::Tap);
+    S s(g);
+    double now = 50.0;
+    auto step = [&](double until, bool found) {
+      while (now < until) { now += 0.02; s.onTracking(found, true, now); s.update(now); }
+    };
+    step(50.1, true);
+    const double t0 = now - s.songTime(now);
+    step(t0 + 1.0, true);
+    s.tap(0, now, 0.0, S::Tilt);
+    step(t0 + 1.4, true);
+    if (mode < 2) {
+      s.togglePause(now);
+      if (mode == 1) s.release(0, now + 0.1, 0.0, S::Tilt);
+      step(now + 1.0, true);
+      s.togglePause(now);
+    } else {
+      step(now + 0.3, false);
+      s.release(0, now, 0.0, S::Tilt);
+      step(now + 1.0, false);
+      CHECK(s.phase() == S::Lost && g.notes()[0].holding);
+      step(now + 0.8, true);
+      if (mode == 2) s.tap(0, now, 0.0, S::Tilt);
+    }
+    step(now + 4.0, true);
+    CHECK(g.count(reva::Miss) == (mode % 2));
+    CHECK(g.count(reva::Perfect) == (mode % 2 ? 1 : 2));
+    CHECK(s.phase() == S::Finished);
+  }
+  // Clavier + tilt ensemble : relâcher l'un ne relâche pas.
+  { G g(hold, 1.5, G::Tap); S s(g); double now = 50.0;
+    auto step = [&](double until) { while (now < until) { now += 0.02; s.onTracking(true, true, now); s.update(now); } };
+    step(50.1);
+    const double t0 = now - s.songTime(now);
+    step(t0 + 1.0);
+    s.tap(0, now, 0, S::Tilt);
+    s.tap(0, now, 0, S::Keyboard);
+    s.release(0, now, 0, S::Keyboard);
+    step(t0 + 2.5);
+    CHECK(g.count(reva::Perfect) == 2); }
+}
+
+static void testTiltRelease() {
+  reva::TiltDetector t;
+  double now = 0;
+  calibrate(t, now);
+  for (int i = 0; i < 20; ++i) t.update(sheetRvec(20, 0), now += 1 / 30.0);
+  for (int i = 0; i < 20; ++i) t.update(sheetRvec(0, 0), now += 1 / 30.0);
+  const auto ev = t.takeTaps();
+  CHECK(ev.size() == 2 && ev[0].press && !ev[1].press && ev[1].dir == 3);
+  // Passage direct gauche -> droite : relâchement puis appui.
+  for (int i = 0; i < 20; ++i) t.update(sheetRvec(-20, 0), now += 1 / 30.0);
+  for (int i = 0; i < 20; ++i) t.update(sheetRvec(20, 0), now += 1 / 30.0);
+  const auto e2 = t.takeTaps();
+  CHECK(e2.size() == 3 && e2[0].press && !e2[1].press && e2[1].dir == 2 && e2[2].dir == 3);
+  // N (recalibrer) et feuille perdue relâchent aussi.
+  t.recalibrate();
+  const auto e3 = t.takeTaps();
+  CHECK(e3.size() == 1 && !e3[0].press);
+}
+
+static void testPositionMode() {
+  using G = reva::RhythmGame;
+  auto run = [](G& g, double from, double to) {
+    for (double t = from; t <= to; t += 0.01) g.update(t);
+  };
+  // Penché avant la note, et on reste penché : chaque note de ce côté est un Perfect.
+  { G g({{1.0, 3, false}, {1.2, 3, false}, {1.4, 3, false}});
+    run(g, 0, 0.5); g.tap(3, 0.5); run(g, 0.5, 2.0);
+    CHECK(g.count(reva::Perfect) == 3 && g.finished()); }
+  // Arrivé 120 ms après la note : jugé sur le retard (Good).
+  { G g({{1.0, 0, false}});
+    run(g, 0, 1.11); g.tap(0, 1.12); run(g, 1.12, 2.0);
+    CHECK(g.count(reva::Good) == 1 && g.count(reva::Miss) == 0); }
+  // Mauvais côté : Miss.
+  { G g({{1.0, 0, false}});
+    g.tap(2, 0.5); run(g, 0, 2.0);
+    CHECK(g.count(reva::Miss) == 1); }
+  // Relâché avant la note : il faut être penché au moment où elle arrive.
+  { G g({{1.0, 0, false}});
+    g.tap(0, 0.3); g.release(0, 0.6); run(g, 0, 2.0);
+    CHECK(g.count(reva::Miss) == 1); }
+  // Hold : penché avant la tête et tenu jusqu'à la queue.
+  { G g({{1.0, 1, false, 2.0}});
+    g.tap(1, 0.5); run(g, 0, 2.2);
+    CHECK(g.count(reva::Perfect) == 2 && g.finished()); }
+  // Changer de mode remet la partie à zéro.
+  { G g({{1.0, 0, false}});
+    g.tap(0, 0.5); run(g, 0, 2.0); g.setMode(G::Tap);
+    CHECK(g.mode() == G::Tap && g.score() == 0 && !g.finished()); }
+  // Via la session (état tenu synchronisé à chaque image).
+  { using S = reva::GameSession;
+    G g({{1.0, 2, false}, {1.5, 2, false}});
+    S s(g);
+    double now = 10.0;
+    auto step = [&](double until) { while (now < until) { now += 0.02; s.onTracking(true, true, now); s.update(now); } };
+    step(10.1);
+    const double t0 = now - s.songTime(now);
+    step(t0 + 0.5);
+    s.tap(2, now, 0.06, S::Tilt);
+    step(t0 + 3.0);
+    CHECK(g.count(reva::Perfect) == 2 && s.phase() == S::Finished); }
+}
+
+int main() {
+  testPositionMode();
+  testTilt();
+  testTiltRelease();
+  testHolds();
+  testPose();
+  testSession();
+  if (failures == 0) std::printf("OK\n");
+  return failures ? 1 : 0;
+}

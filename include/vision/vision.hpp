@@ -18,16 +18,18 @@ namespace reva {
       cv::VideoCapture cap;
       CameraParams cam;
       cv::Size frameSize;
-      double fps;
-      int delay;
+      double fps = 0.0;
+      bool live_ = true;
       bool mirrored_;   // vue miroir : flip vidéo + intrinsèques adaptées
 
+      cv::Mat prepare(const cv::Mat& raw) const;  // réduction + miroir
+
     public:
-      VisionProcessor(std::string videopath = "../videos/prof.mp4",
-                      std::string camPath = "../input_camera.yaml",
-                      bool mirrored = true);
-      VisionProcessor(int webcamid = 0,
-                      std::string camPath = "../input_camera.yaml",
+      // Plus grand côté des images de travail, en pixels.
+      static constexpr int maxWorkingSide = 640;
+
+      // source : numéro de caméra ("0"), périphérique ("/dev/video9") ou fichier vidéo.
+      VisionProcessor(const std::string& source, const std::string& camPath,
                       bool mirrored = true);
 
       void loadCameraCalibration(const std::string& camPath);
@@ -38,7 +40,8 @@ namespace reva {
 
       const CameraParams& getCameraParams() const;
       cv::Size getFrameSize() const;
-      int getDelay() const;
+      double getFps() const { return fps; }
+      bool isLive() const { return live_; }
 
   };
 
