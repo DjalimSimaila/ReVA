@@ -13,13 +13,15 @@ namespace reva {
       std::cerr << "Le fichier :" << videopath << " n'est pas lisible ou n'existe pas." << std::endl;
       exit(1);
     }
+    loadCameraCalibration(camPath);
   }
   VisionProcessor::VisionProcessor(int webcamid, std::string camPath){
     this->cap = cv::VideoCapture(webcamid);
     if (!cap.isOpened()) {
       std::cerr << "Impossible de recuperer le flux de la webcam :" << webcamid << std::endl;
       exit(1);
-    }loadCameraCalibration(std::string camPath);
+    }
+    loadCameraCalibration(camPath);
   }
 
   void VisionProcessor::loadCameraCalibration(std::string camPath){
@@ -43,17 +45,17 @@ namespace reva {
       << std::endl;
   }
 
-  cv::Mat getPaperMask(cv::Mat frame,cv::Point seed,int saturation,int step){
+  cv::Mat VisionProcessor::getPaperMask(cv::Mat frame,cv::Point seed,int saturation,int step){
     return growRegion(frame, seed, saturation, step);
   }
 
-  std::vector<Contours> getPaperContours(cv::Mat paperMask){
+  std::vector<Contours> VisionProcessor::getPaperContours(cv::Mat paperMask){
     std::vector<Contours> contours;    
     cv::findContours(paperMask, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
     return contours;
   }
 
-  Contours getPaperQuad(std::vector<Contours> contours){
+  Contours VisionProcessor::getPaperQuad(std::vector<Contours> contours){
     if (!contours.empty()) {
       auto biggest = *std::max_element(contours.begin(), contours.end(),
           [](auto& a, auto& b){ return cv::contourArea(a) < cv::contourArea(b); });

@@ -1,0 +1,12 @@
+# ninja log v5
+183	1435	8178213503139396	FramePacing/CMakeFiles/swappywrapper.dir/UnitySwappyWrapper.cpp.o	b2778bdffb9a9393
+1438	2061	8178213510108281	C:/Users/thali/Desktop/5A/RA/ReVA/quest/ReVAQuest/Library/Bee/Android/Prj/IL2CPP/Gradle/unityLibrary/build/intermediates/cxx/RelWithDebInfo/53x5pv13/obj/arm64-v8a/libswappywrapper.so	f1a71408acc6c8bb
+128	9779	8178213587160447	GameActivity/CMakeFiles/game.dir/UGAInputKeyEvent.cpp.o	a35c7487b1d3b99
+34	9792	8178213587160447	GameActivity/CMakeFiles/game.dir/UGAEntry.cpp.o	61b108cf71b4d08f
+93	9796	8178213587440836	GameActivity/CMakeFiles/game.dir/UGAInputMotionEvent.cpp.o	8d0ebf6b1ab88c99
+18	9799	8178213587254073	GameActivity/CMakeFiles/game.dir/UGAConfiguration.cpp.o	4f97f228c6131506
+73	9804	8178213587749737	GameActivity/CMakeFiles/game.dir/UGADebug.cpp.o	d1fd89c8cbf57e64
+52	10069	8178213590424622	GameActivity/CMakeFiles/game.dir/UGAInput.cpp.o	7019bf04b11f04a8
+161	10072	8178213590450291	GameActivity/CMakeFiles/game.dir/UGASoftKeyboard.cpp.o	4db2b76a9ce009a5
+2	10167	8178213591391909	GameActivity/CMakeFiles/game.dir/UGAApplication.cpp.o	943e5f1d3ea26aba
+10167	10349	8178213593240212	C:/Users/thali/Desktop/5A/RA/ReVA/quest/ReVAQuest/Library/Bee/Android/Prj/IL2CPP/Gradle/unityLibrary/build/intermediates/cxx/RelWithDebInfo/53x5pv13/obj/arm64-v8a/libgame.so	a62200aa584bd8b4

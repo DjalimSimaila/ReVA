@@ -5,11 +5,7 @@
 #include <iostream>
 #include <numeric>
 #include <opencv2/imgproc.hpp>
-#if CV_VERSION_MAJOR >= 5
-#include <opencv2/3d.hpp>
-#else
-#include <opencv2/calib3d.hpp>
-#endif
+#include <cv_compat.hpp>
 
 bool loadCameraParams(const std::string& path, CameraParams& cam, cv::Size frameSize) {
   cv::FileStorage fs(path, cv::FileStorage::READ);
@@ -24,6 +20,19 @@ bool loadCameraParams(const std::string& path, CameraParams& cam, cv::Size frame
   cam.K.convertTo(cam.K, CV_64F);
   cam.dist.convertTo(cam.dist, CV_64F);
 
+  // Si le YAML indique la résolution de calibration et que la vidéo a été réduite
+  // (ou agrandie), K est mis à l'échelle : fx, cx suivent la largeur, fy, cy la hauteur.
+  int calibW = 0, calibH = 0;
+  fs["image_width"] >> calibW;
+  fs["image_height"] >> calibH;
+  if (calibW > 0 && calibH > 0 && frameSize.area() > 0 &&
+      (calibW != frameSize.width || calibH != frameSize.height)) {
+    double sx = (double)frameSize.width / calibW, sy = (double)frameSize.height / calibH;
+    cam.K.row(0) *= sx;
+    cam.K.row(1) *= sy;
+    std::cout << "K mis a l'echelle " << calibW << "x" << calibH << " -> "
+              << frameSize.width << "x" << frameSize.height << std::endl;
+  }
   return true;
 }
 
