@@ -28,6 +28,13 @@ void glCubeSetBackground(const cv::Mat& bgrFrame);
 void glCubeToggleBackground();
 bool glCubeBackgroundEnabled();
 
+/// Mode VR (touche B, option --vr) : la skybox config::SKYBOX_PATH (croix 4x3) remplace
+/// l'image caméra en fond, fixe par rapport à la caméra. Dans l'image du jeu envoyée au
+/// casque, la feuille est alors dessinée en blanc sous les notes. Faux (et mode inchangé)
+/// si la skybox n'a pas pu être chargée.
+bool glSetVrMode(bool enabled);
+bool glVrMode();
+
 /// Commandes globales lues dans le callback GLFW (fenêtre OpenGL).
 bool glPollPassthroughToggle();  ///< touche P
 bool glPollPauseToggle();        ///< touche Espace

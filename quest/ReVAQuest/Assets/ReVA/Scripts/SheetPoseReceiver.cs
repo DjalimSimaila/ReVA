@@ -4,6 +4,8 @@
 // Message (une ligne) : P <frameId> <trouvée 0/1> <R 3x3, ligne par ligne> <t en m>
 // Image du jeu (même rendu que la fenêtre du PC) : T <l> <h> <zone l m> <zone h m> <octets>
 // suivi du PNG, transmis à ScreenMirrorView. Son (A, W, C, S) : voir HeadsetAudio.
+// Mode VR : V <0/1> (touche B ou option --vr du PC). En VR, la skybox (assets/skybox.png,
+// importée par ReVAProjectSetup dans Resources/ReVASkybox) remplace le passthrough.
 // R, t : repère feuille -> repère caméra, convention OpenCV (X droite, Y bas, Z devant).
 //
 // Repère de "Sheet" : X = grand côté de la feuille, Z = normale (vers la caméra), Y = -Y OpenCV.
@@ -37,6 +39,9 @@ public class SheetPoseReceiver : MonoBehaviour
     [Tooltip("Son du jeu joué par le casque (créé ici si vide)")]
     public HeadsetAudio sound;
 
+    [Tooltip("Skybox du mode VR (chargée depuis Resources/ReVASkybox si vide)")]
+    public Material vrSkybox;
+
     [Header("Statut (optionnel)")]
     public TextMesh statusText;
 
@@ -52,6 +57,8 @@ public class SheetPoseReceiver : MonoBehaviour
     Thread thread;
     volatile bool running;
     volatile bool pcConnected;
+    volatile int vrRequest = -1;   // -1 : rien de nouveau, 0 : passthrough, 1 : skybox
+    bool vrOn;
     float lastSeen = -999f;
     bool placed;
 
@@ -118,6 +125,8 @@ public class SheetPoseReceiver : MonoBehaviour
                         if (sound != null && p.Length >= 3 && double.TryParse(p[1], NumberStyles.Float, c, out double t))
                             sound.PostClock(t, p[2] == "1");
                     }
+                    else if (kind == 'V')
+                        vrRequest = line.Substring(2).Trim() == "1" ? 1 : 0;
                     else if (kind == 'S')
                     {
                         if (sound != null && int.TryParse(line.Substring(2).Trim(), NumberStyles.Integer, c, out int e))
@@ -132,6 +141,7 @@ public class SheetPoseReceiver : MonoBehaviour
             {
                 client.Close();
                 pcConnected = false;
+                vrRequest = 0;  // PC parti : retour au passthrough
                 Debug.Log("[ReVA] PC déconnecté");
             }
         }
@@ -160,6 +170,8 @@ public class SheetPoseReceiver : MonoBehaviour
     void Update()
     {
         if (mirror != null) mirror.Pump();
+        int vr = vrRequest;
+        if (vr >= 0) { vrRequest = -1; SetVr(vr == 1); }
 
         PoseMsg msg = default;
         bool got;
@@ -231,6 +243,32 @@ public class SheetPoseReceiver : MonoBehaviour
             placed = true;
         }
         lastSeen = Time.time;
+    }
+
+    // Fond de la caméra : skybox opaque (VR) ou transparent (on voit le passthrough).
+    void SetVr(bool on)
+    {
+        if (on == vrOn) return;
+        var cam = Camera.main;
+        if (cam == null) return;
+        if (on)
+        {
+            if (vrSkybox == null) vrSkybox = Resources.Load<Material>("ReVASkybox");
+            if (vrSkybox == null)
+            {
+                Debug.LogWarning("[ReVA] Mode VR : skybox absente (menu ReVA > Importer la skybox)");
+                return;
+            }
+            RenderSettings.skybox = vrSkybox;
+            cam.clearFlags = CameraClearFlags.Skybox;
+        }
+        else
+        {
+            cam.clearFlags = CameraClearFlags.SolidColor;
+            cam.backgroundColor = new Color(0f, 0f, 0f, 0f);
+        }
+        vrOn = on;
+        Debug.Log($"[ReVA] Mode {(on ? "VR (skybox)" : "passthrough")}");
     }
 
     void UpdateStatus(bool tracking)

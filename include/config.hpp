@@ -75,6 +75,12 @@ namespace config {
   constexpr const char* DEFAULT_LATENCY_MS = "60";
   ///@}
 
+  /// @name Mode VR (touche B, option --vr)
+  ///@{
+  /// Skybox : croix horizontale 4x3 (rangée du milieu : gauche, avant, droite, arrière).
+  constexpr const char* SKYBOX_PATH = "../assets/skybox.png";
+  ///@}
+
 }  // namespace config
 }  // namespace reva
 
