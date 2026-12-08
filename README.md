@@ -47,6 +47,7 @@ Les programmes se lancent depuis `build/` : les chemins par défaut (`../assets`
 | Option | Effet |
 |---|---|
 | `--enregistrer f.avi` | enregistre la fenêtre OpenGL dès le lancement (`.avi` : MJPG, `.mp4` : mp4v) |
+| `--fps` | affiche le panneau FPS dès le lancement (touche `F`) |
 | `--ra` / `--sans-ra` | force l'affichage de la scène AR (par défaut : affichée pour une image ou une vidéo, masquée pour une caméra) |
 | `--miroir` / `--sans-miroir` | force la vue miroir (par défaut : caméras locales seulement) |
 | `--casque ip[:port]` | envoie la pose et l'image du jeu à l'app Quest (voir [quest/README.md](quest/README.md)) |
@@ -78,10 +79,23 @@ En cas d'erreur fatale, le programme affiche un message et sort avec un code pro
 | `V` | notes depuis les bords de l'image / depuis le bord de la feuille |
 | `C` | scène AR : cube éclairé, axes X/Y/Z, cercles colorés aux coins |
 | `E` | démarrer / arrêter l'enregistrement vidéo (`enregistrement_NNN.avi`, point rouge clignotant pendant l'enregistrement) |
+| `F` | panneau FPS en haut à gauche, aussi dans le casque (voir ci-dessous) |
 | `F12` | capture de la fenêtre (`capture_NNN.png`) |
 | `P` / `T` | passthrough (fond caméra) / plan de référence du tilt |
 | `D` | fenêtres de debug OpenCV |
 | flèches | taps clavier (debug) |
+
+Panneau FPS (touche `F`), mis à jour toutes les 0,5 s :
+
+| Ligne | Mesure |
+|---|---|
+| `Rendu` | images affichées par seconde dans la fenêtre OpenGL |
+| `Vision` | images analysées par seconde (détection + pose) et temps d'analyse moyen d'une image |
+| `Camera` | images lues sur la source par seconde (caméra, vidéo, flux du casque) |
+| `Latence` | âge moyen de l'image analysée au moment de l'affichage (capture → rendu) |
+| `Casque` | images du jeu envoyées au casque par seconde (avec `--casque` seulement, ~30 au maximum) |
+
+Avec `--casque`, le panneau est aussi dessiné dans l'image envoyée au casque : il apparaît posé dans le plan de la feuille, dans le coin haut-gauche de la zone affichée (environ 15 × 9 cm, à 45 cm à gauche et 30 cm au-dessus du centre de la feuille).
 
 Code couleur des coins, identique dans la scène AR, la fenêtre de debug et `reva_bench` : **0 rouge** (haut-gauche), **1 vert** (haut-droit), **2 bleu** (bas-droit), **3 jaune** (bas-gauche). Axes : X rouge, Y vert, Z bleu.
 

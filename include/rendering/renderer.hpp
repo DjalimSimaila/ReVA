@@ -39,6 +39,10 @@ bool glPollKey(int key);
 /// Lignes de texte (ASCII) centrées par-dessus la scène ; vide = rien.
 void glSetHud(const std::vector<std::string>& lines);
 
+/// Panneau d'informations (ASCII) en haut à gauche, par exemple les FPS (touche F) ; vide =
+/// rien. Dessiné dans la fenêtre et dans l'image du jeu envoyée au casque.
+void glSetInfo(const std::vector<std::string>& lines);
+
 /// Affiche/masque le plan de référence du tilt et les axes de la feuille.
 void glCubeToggleTiltPlane();
 bool glCubeTiltPlaneEnabled();

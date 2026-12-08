@@ -29,6 +29,7 @@ namespace reva {
       cv::Mat frame = vision_.getFrame(&id);
       const double t = monotonicSec();
       if (frame.empty()) break;
+      ++captured_;
       {
         std::lock_guard<std::mutex> lock(frameMutex_);
         frame_ = frame;
@@ -69,7 +70,9 @@ namespace reva {
       if (flipX_.exchange(false)) tracker_.tilt().flipX();
       if (flipY_.exchange(false)) tracker_.tilt().flipY();
 
+      const double t0 = monotonicSec();
       TrackResult res = tracker_.process(frame, t);
+      res.procMs = (monotonicSec() - t0) * 1000.0;
       res.frameId = id;
       const std::vector<TapEvent> taps = tracker_.tilt().takeTaps();
 
