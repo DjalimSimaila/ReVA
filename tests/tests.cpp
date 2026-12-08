@@ -4,6 +4,12 @@
 #include <opencv2/core.hpp>
 #include "cv_compat.hpp"  // calib3d (OpenCV 4) ou 3d/geometry (OpenCV 5)
 
+#include <cstdint>
+#include <fstream>
+#include <string>
+#include <vector>
+
+#include "ai/policy.hpp"
 #include "game/lanes.hpp"
 #include "game/session.hpp"
 #include "pose/pose.hpp"
@@ -412,6 +418,90 @@ static void testCalibrationScale() {
   CHECK(!loadCameraParams("fichier_absent.yaml", cam, cv::Size(640, 360), false));
 }
 
+// Politique à une couche, écrite au format de tools/train.py:write_bin.
+// droite = 1 (x tilt=30°) si la prochaine note vient de la droite, sinon 0 ; haut = dt.
+static std::string writeTestPolicy() {
+  const std::string path = "reva_test_policy.bin";
+  std::ofstream out(path, std::ios::binary);
+  auto u32 = [&](uint32_t v) { out.write(reinterpret_cast<const char*>(&v), 4); };
+  auto f32 = [&](float v) { out.write(reinterpret_cast<const char*>(&v), 4); };
+  out.write("REVA", 4);
+  u32(1); u32(1);
+  u32(reva::TiltPolicy::INPUTS); u32(2);
+  for (int o = 0; o < 2; ++o)
+    for (int i = 0; i < reva::TiltPolicy::INPUTS; ++i)
+      f32((o == 0 && i == 2 + 3) || (o == 1 && i == 1) ? 1.0f : 0.0f);
+  f32(0.0f); f32(0.0f);
+  return path;
+}
+
+static void testPolicy() {
+  reva::TiltPolicy p;
+  std::string err;
+  CHECK(!p.loadWeights("fichier_absent.bin", &err) && !err.empty());
+  CHECK(p.loadWeights(writeTestPolicy(), &err));
+  // Observation : notes non jugées seulement, dt relatif, one-hot, hold, zéro au-delà.
+  std::vector<reva::Note> notes = {{1.0, 0, true}, {2.0, 3, false, 2.5}, {3.0, 1, false}};
+  p.observe(notes, 1.0);
+  const auto& x = p.input();
+  const int N = reva::TiltPolicy::PER_NOTE;
+  CHECK(x[0] == 1.0f && std::fabs(x[1] - 0.5f) < 1e-6f && x[2 + 3] == 1.0f &&
+        std::fabs(x[6] - 0.5f) < 1e-6f);
+  CHECK(x[N] == 1.0f && std::fabs(x[N + 1] - 1.0f) < 1e-6f && x[N + 2 + 1] == 1.0f);
+  CHECK(x[2 * N] == 0.0f && x[2 * N + 1] == 0.0f);
+  double r, u;
+  p.act(r, u);
+  CHECK(std::fabs(r - 30.0) < 1e-4 && std::fabs(u - 15.0) < 1e-4);
+  // Redémarrage : les notes sont dé-jugées, le curseur repart du début.
+  notes[0].judged = false;
+  p.observe(notes, 0.0);
+  CHECK(p.input()[2 + 0] == 1.0f);
+
+  // Bout en bout : l'IA (droite quand la note vient de la droite) joue en mode Position.
+  using S = reva::GameSession;
+  reva::RhythmGame g({{1.0, 3, false}, {2.0, 3, false}, {3.0, 3, false}}, 1.5,
+                     reva::RhythmGame::Position);
+  S s(g);
+  reva::TiltPolicy ai;
+  CHECK(ai.loadWeights(writeTestPolicy()));
+  reva::TiltDetector tilt;
+  double now = 100.0;
+  while (s.phase() != S::Finished && now < 120.0) {
+    now += 1 / 60.0;
+    s.onTracking(true, true, now);
+    double right = 0, up = 0;
+    if (s.phase() == S::Play) {
+      ai.observe(g.notes(), s.songTime(now));
+      ai.act(right, up);
+      up = 0;  // seul l'axe droite compte ici
+    }
+    tilt.feed(right, up, now);
+    for (const reva::TapEvent& t : tilt.takeTaps()) {
+      if (t.press) s.tap(t.dir, t.time, 0.0, S::Ai);
+      else s.release(t.dir, t.time, 0.0, S::Ai);
+    }
+    s.update(now);
+  }
+  CHECK(s.phase() == S::Finished);
+  CHECK(g.count(reva::Miss) == 0 && g.judgedCount() == 3);
+}
+
+static void testTiltFeed() {
+  reva::TiltDetector t;
+  double now = 0;
+  t.feed(0, 0, now);
+  CHECK(t.calibrated() && t.activeDir() == -1);
+  t.feed(20, 0, now += 0.02);   // au-delà de enterDeg vers la droite
+  CHECK(t.activeDir() == 3);
+  t.feed(8, 0, now += 0.02);    // entre exitDeg et enterDeg : reste tenu (hystérésis)
+  CHECK(t.activeDir() == 3);
+  t.feed(0, -20, now += 0.02);  // vers le bas : relâche droite, appuie bas
+  CHECK(t.activeDir() == 1);
+  const auto taps = t.takeTaps();
+  CHECK(taps.size() == 3 && taps[0].press && taps[0].dir == 3 && !taps[1].press &&
+        taps[2].press && taps[2].dir == 1);
+}
+
 int main() {
   testCalibrationScale();
   testLanes();
@@ -422,6 +512,8 @@ int main() {
   testNoteEvents();
   testPose();
   testSession();
+  testPolicy();
+  testTiltFeed();
   if (failures == 0) std::printf("OK\n");
   return failures ? 1 : 0;
 }

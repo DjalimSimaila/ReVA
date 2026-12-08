@@ -71,6 +71,18 @@ namespace reva {
                  hadLast ? prevT : t);
   }
 
+  void TiltDetector::feed(double rightDeg, double upDeg, double t) {
+    calibrated_ = true;
+    const double prevRight = hasLast_ ? tiltRight_ : rightDeg;
+    const double prevUp = hasLast_ ? tiltUp_ : upDeg;
+    const double prevT = hasLast_ ? lastT_ : t;
+    tiltRight_ = rightDeg;
+    tiltUp_ = upDeg;
+    hasLast_ = true;
+    lastT_ = t;
+    updateActive(t, prevRight, prevUp, prevT);
+  }
+
   void TiltDetector::lost(double t) {
     if (!calibrated_) calibrating_ = false;  // l'immobilité doit être observée en continu
     if (hasLast_ && t - lastT_ > p_.lostSec) {

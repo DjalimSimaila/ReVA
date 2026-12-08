@@ -42,10 +42,18 @@ target_include_directories(CoursOpenCv PUBLIC include ${OpenCV_INCLUDE_DIRS} ${G
 enable_testing()
 add_executable(reva_tests tests/tests.cpp
   src/game/game.cpp src/game/session.cpp src/game/lanes.cpp
-  src/pose/pose.cpp src/pose/tilt.cpp)
+  src/pose/pose.cpp src/pose/tilt.cpp src/ai/policy.cpp)
 target_include_directories(reva_tests PRIVATE include ${OpenCV_INCLUDE_DIRS})
 target_link_libraries(reva_tests ${OpenCV_LIBS})
 add_test(NAME reva_tests COMMAND reva_tests)
+
+# IA : fait jouer un modèle sur une map, sans caméra ni rendu.
+#   ./reva_sim modele/ ../assets/maps/digital-scream/map.json [position|tap]
+add_executable(reva_sim tools/simulate.cpp
+  src/ai/policy.cpp src/game/game.cpp src/game/session.cpp src/game/mapLoader.cpp
+  src/pose/tilt.cpp)
+target_include_directories(reva_sim PRIVATE include ${OpenCV_INCLUDE_DIRS})
+target_link_libraries(reva_sim ${OpenCV_LIBS})
 
 # Validation sur données réelles (image, vidéo, caméra), sans fenêtre OpenGL :
 #   ./reva_bench ../data/input.jpg ../data/input_camera.yaml --sortie resultat.png

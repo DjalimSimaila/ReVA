@@ -19,6 +19,7 @@
 #include <GL/glew.h>
 #include <GLFW/glfw3.h>
 
+#include <opencv2/calib3d.hpp>
 #include <opencv2/core.hpp>
 #include <opencv2/highgui.hpp>
 #include <opencv2/imgproc.hpp>
@@ -26,6 +27,7 @@
 #include "audio/audio.hpp"
 #include "config.hpp"
 #include "errors.hpp"
+#include "ai/policy.hpp"
 #include "game/dataset.hpp"
 #include "game/game.hpp"
 #include "game/mapLoader.hpp"
@@ -129,6 +131,19 @@ std::vector<std::string> hudFor(const reva::GameSession& s, const reva::RhythmGa
 
 }
 
+/// Mode spectateur : pose d'une feuille virtuelle face à la caméra, à 450 mm, penchée de
+/// rightDeg (bord droit qui s'éloigne) et upDeg (bord haut qui s'éloigne), dans la même
+/// convention que TiltDetector (repère caméra : x droite, y bas, z devant).
+void virtualSheetPose(double rightDeg, double upDeg, cv::Mat& rvec, cv::Mat& tvec) {
+  const double d = CV_PI / 180.0;
+  cv::Mat A, U;
+  cv::Rodrigues(cv::Vec3d(0, -rightDeg * d, 0), A);
+  cv::Rodrigues(cv::Vec3d(-upDeg * d, 0, 0), U);
+  const cv::Mat facing = (cv::Mat_<double>(3, 3) << 1, 0, 0, 0, -1, 0, 0, 0, -1);
+  cv::Rodrigues(cv::Mat(A * U * facing), rvec);
+  tvec = (cv::Mat_<double>(3, 1) << 0.0, 0.0, 450.0);
+}
+
 void printUsage() {
   std::cout <<
       "Usage : CoursOpenCv [source] [camera.yaml] [map.json] [latence_ms] [options]\n"
@@ -143,6 +158,9 @@ void printUsage() {
       "  --casque ip[:port]   envoie la pose et l'image du jeu a l'app Quest\n"
       "  --son-pc             garde le son sur le PC avec --casque\n"
       "  --donnees dir        enregistre chaque partie (tilt, notes, score) pour l'IA\n"
+      "  --ia-modele dir      l'IA joue a la place du tilt (dir : policy.bin + policy.json)\n"
+      "  --spectateur         avec --ia-modele : sans camera, feuille virtuelle penchee par\n"
+      "                       l'IA sur fond VR. Seul argument : la map.\n"
       "  -h, --help           cette aide\n";
 }
 
@@ -152,8 +170,8 @@ void printUsage() {
  */
 int run(int argc, char* argv[]) {
   std::vector<std::string> args;
-  std::string headsetAddr, recordPath, datasetDir;
-  bool keepPcSound = false, fpsAtStart = false, vrAtStart = false;
+  std::string headsetAddr, recordPath, datasetDir, aiModelDir;
+  bool keepPcSound = false, fpsAtStart = false, vrAtStart = false, spectator = false;
   int forceAr = -1, forceMirror = -1;  // -1 : automatique
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
@@ -161,6 +179,8 @@ int run(int argc, char* argv[]) {
     else if (a == "--son-pc") keepPcSound = true;
     else if (a == "--enregistrer" && i + 1 < argc) recordPath = argv[++i];
     else if ((a == "--donnees" || a == "--dataset") && i + 1 < argc) datasetDir = argv[++i];
+    else if (a == "--ia-modele" && i + 1 < argc) aiModelDir = argv[++i];
+    else if (a == "--spectateur") spectator = true;
     else if (a == "--fps") fpsAtStart = true;
     else if (a == "--vr") vrAtStart = true;
     else if (a == "--ra") forceAr = 1;
@@ -175,14 +195,20 @@ int run(int argc, char* argv[]) {
     else args.push_back(a);
   }
   namespace cfg = reva::config;
-  auto arg = [&](size_t i, const char* def) { return i < args.size() ? args[i] : std::string(def); };
+  if (spectator && aiModelDir.empty())
+    throw reva::Error("--spectateur demande --ia-modele");
+  // Spectateur : ni source ni calibration, le seul argument est la map.
+  if (spectator) args.insert(args.begin(), 2, std::string());
+  auto arg = [&](size_t i, const char* def) {
+    return i < args.size() && !args[i].empty() ? args[i] : std::string(def);
+  };
   const std::string source = arg(0, cfg::DEFAULT_SOURCE);
   std::string camPath = arg(1, cfg::DEFAULT_CAMERA_YAML);
   const std::string mapPath = arg(2, cfg::DEFAULT_MAP);
   // Retard caméra + filtre, soustrait à l'instant des taps d'inclinaison.
   double latency = std::atof(arg(3, cfg::DEFAULT_LATENCY_MS).c_str()) / 1000.0;
 
-  if (camPath == "auto") {
+  if (!spectator && camPath == "auto") {
     // L'app Quest connaît les paramètres exacts de sa caméra : on les récupère.
     const bool http = source.rfind("http://", 0) == 0;
     const std::string base = http ? source.substr(0, source.find('/', 7)) : source;
@@ -208,9 +234,19 @@ int run(int argc, char* argv[]) {
   const bool mirrored = forceMirror >= 0
       ? forceMirror == 1
       : !firstPerson && reva::VisionProcessor::isCameraSource(source);
-  reva::VisionProcessor vision(source, camPath, mirrored);
-  const CameraParams& cam = vision.getCameraParams();
-  if (!glCubeInit(cam, vision.getFrameSize()))
+  std::unique_ptr<reva::VisionProcessor> vision;
+  CameraParams cam;
+  cv::Size frameSize(1280, 720);
+  if (spectator) {
+    // Caméra virtuelle sans distorsion (~65° de champ horizontal).
+    cam.K = (cv::Mat_<double>(3, 3) << 1000, 0, 640, 0, 1000, 360, 0, 0, 1);
+    cam.dist = cv::Mat::zeros(1, 5, CV_64F);
+  } else {
+    vision = std::make_unique<reva::VisionProcessor>(source, camPath, mirrored);
+    cam = vision->getCameraParams();
+    frameSize = vision->getFrameSize();
+  }
+  if (!glCubeInit(cam, frameSize))
     throw reva::GraphicsError("Impossible d'initialiser OpenGL (GLFW/GLEW).");
   glSetMirror(headset != nullptr);
   if (!glRhythmInit()) {
@@ -219,19 +255,37 @@ int run(int argc, char* argv[]) {
   }
   // Scène AR de démonstration : active par défaut sur une image ou une vidéo (validation
   // sur les données du sujet), désactivée en jeu devant une caméra.
-  glCubeSetArScene(forceAr >= 0 ? forceAr == 1 : !vision.isLive());
+  glCubeSetArScene(forceAr >= 0 ? forceAr == 1 : !spectator && !vision->isLive());
   // Le plan de référence du tilt (touche T) masquerait la scène AR : on le cache.
   if (glCubeArSceneEnabled() && glCubeTiltPlaneEnabled()) glCubeToggleTiltPlane();
-  if (vrAtStart) glSetVrMode(true);
-  if (vision.isStill()) std::cout << "Source : image fixe " << source << std::endl;
+  if (vrAtStart || spectator) glSetVrMode(true);  // spectateur : pas d'image caméra
+  if (vision && vision->isStill()) std::cout << "Source : image fixe " << source << std::endl;
   if (!recordPath.empty() && !glStartRecording(recordPath))
     throw reva::Error("Impossible de creer la video " + recordPath);
 
   reva::RhythmGame game(beatmap.notes, beatmap.approach);
   reva::GameSession session(game);
+  // IA (--ia-modele) : remplace le tilt du joueur ; le clavier reste actif.
+  reva::TiltPolicy policy;
+  reva::TiltDetector aiTilt;
+  if (!aiModelDir.empty()) {
+    std::string err;
+    if (!policy.load(aiModelDir, &err)) throw reva::Error("Modele IA : " + err);
+    std::cout << "IA : modele " << aiModelDir << " charge, elle joue a la place du tilt"
+              << std::endl;
+    if (!datasetDir.empty())
+      std::cout << "Donnees : desactivees quand l'IA joue (on n'imite que les humains)"
+                << std::endl;
+  }
   // Collecte pour l'IA : une partie jouée = un dossier sous datasetDir.
-  reva::DatasetRecorder recorder(datasetDir);
+  reva::DatasetRecorder recorder(policy.loaded() ? std::string() : datasetDir);
   if (recorder.enabled()) std::cout << "Donnees : " << datasetDir << std::endl;
+  // Un redémarrage repasse par WaitSheet, mais la session peut revenir en Play dans la
+  // même image (feuille toujours visible) : la partie en cours est close explicitement.
+  auto endRecording = [&](const char* outcome) {
+    recorder.writeEvents(game.takeNoteEvents());
+    recorder.end(game, outcome, session.songTime(reva::monotonicSec()));
+  };
   reva::GameSession::Phase prevPhase = session.phase();
   reva::AudioPlayer audio;
   double audioOffset = beatmap.audioOffset;
@@ -250,7 +304,8 @@ int run(int argc, char* argv[]) {
   double lastClock = -1.0;
   bool pcMuted = false;
 
-  reva::TrackingThread tracking(vision);
+  std::unique_ptr<reva::TrackingThread> tracking;
+  if (vision) tracking = std::make_unique<reva::TrackingThread>(*vision);
   reva::TrackResult last;
   bool debug = false;
   bool showFps = fpsAtStart;
@@ -265,9 +320,9 @@ int run(int argc, char* argv[]) {
     if (glPollPassthroughToggle()) glCubeToggleBackground();
     if (glPollTiltPlaneToggle()) glCubeToggleTiltPlane();
     if (glPollPauseToggle()) session.togglePause(reva::monotonicSec());
-    if (glPollKey(GLFW_KEY_N)) tracking.recalibrate();
-    if (glPollKey(GLFW_KEY_X)) tracking.flipX();
-    if (glPollKey(GLFW_KEY_Y)) tracking.flipY();
+    if (glPollKey(GLFW_KEY_N) && tracking) tracking->recalibrate();
+    if (glPollKey(GLFW_KEY_X) && tracking) tracking->flipX();
+    if (glPollKey(GLFW_KEY_Y) && tracking) tracking->flipY();
     const bool later = glPollKey(GLFW_KEY_PAGE_UP), sooner = glPollKey(GLFW_KEY_PAGE_DOWN);
     if (later || sooner) {
       latency += later ? 0.005 : -0.005;
@@ -316,17 +371,28 @@ int run(int argc, char* argv[]) {
       game.setMode(game.mode() == reva::RhythmGame::Position ? reva::RhythmGame::Tap
                                                               : reva::RhythmGame::Position);
       std::cout << "Mode : " << modeName(game) << std::endl;
+      endRecording("restarted");
       session.restart();
       seenHits = seenMisses = 0;
     }
     if (glRhythmPollReset()) {
+      endRecording("restarted");
       session.restart();
       seenHits = seenMisses = 0;
     }
 
     // 2) Dernière image analysée (s'il y en a une nouvelle)
     reva::TrackResult fresh;
-    if (tracking.poll(fresh)) {
+    if (!tracking) {
+      // Spectateur : feuille toujours vue, penchée comme le tilt de l'IA (image précédente).
+      last.time = reva::monotonicSec();
+      ++last.frameId;
+      last.found = true;
+      last.tilt = aiTilt;
+      virtualSheetPose(aiTilt.angleRight(), aiTilt.angleUp(), last.rvec, last.tvec);
+      session.onTracking(true, true, last.time);
+      if (headset) headset->sendPose(last.frameId, true, last.rvec, last.tvec);
+    } else if (tracking->poll(fresh)) {
       last = std::move(fresh);
       ++fps.vision;
       fps.procMsSum += last.procMs;
@@ -342,7 +408,7 @@ int run(int argc, char* argv[]) {
                     << std::endl;
       }
       if (debug) showDebug(last, cam);
-    } else if (tracking.ended()) {
+    } else if (tracking->ended()) {
       break;
     }
     if (debug) cv::waitKey(1);
@@ -351,9 +417,29 @@ int run(int argc, char* argv[]) {
     const double now = reva::monotonicSec();
     session.setLatency(latency);
     using Session = reva::GameSession;
-    for (const reva::TapEvent& t : tracking.takeTaps()) {
+    for (const reva::TapEvent& t : tracking ? tracking->takeTaps() : std::vector<reva::TapEvent>()) {
+      if (policy.loaded()) continue;  // l'IA remplace le tilt humain
       if (t.press) session.tap(t.dir, t.time, latency, Session::Tilt);
       else session.release(t.dir, t.time, latency, Session::Tilt);
+    }
+    if (policy.loaded()) {
+      // Pas de latence : l'IA voit le temps musical exact. Hors jeu : neutre (relâche).
+      double aiRight = 0.0, aiUp = 0.0;
+      if (session.phase() == Session::Play) {
+        policy.observe(game.notes(), session.songTime(now));
+        policy.act(aiRight, aiUp);
+      }
+      aiTilt.feed(aiRight, aiUp, now);
+      for (const reva::TapEvent& t : aiTilt.takeTaps()) {
+        if (t.press) session.tap(t.dir, t.time, 0.0, Session::Ai);
+        else session.release(t.dir, t.time, 0.0, Session::Ai);
+      }
+      if (std::getenv("REVA_IA_DEBUG")) {
+        static int n = 0;
+        if (n++ % 30 == 0)
+          std::cout << "[ia] t=" << session.songTime(now) << " droite=" << aiRight
+                    << " haut=" << aiUp << " dir=" << aiTilt.activeDir() << std::endl;
+      }
     }
     int dir;
     bool press;
@@ -446,12 +532,14 @@ int run(int argc, char* argv[]) {
 
     // 6) Panneau FPS (touche F) : fenêtre et image du casque.
     ++fps.render;
-    if (fps.update(now, tracking.capturedFrames(), headset != nullptr) && showFps)
+    if (fps.update(now, tracking ? tracking->capturedFrames() : 0, headset != nullptr) && showFps)
       glSetInfo(fps.lines);
 
     // 7) Rendu (et image miroir pour le casque, relue à la prochaine boucle)
     glRhythmSetView(approach, wideView);
-    glCubeSetGame(&game, &last.tilt, last.sheet, session.songTime(now));
+    // Flèche centrale et directions appuyées : celles de l'IA quand elle joue.
+    glCubeSetGame(&game, policy.loaded() ? &aiTilt : &last.tilt, last.sheet,
+                  session.songTime(now));
     glSetHud(hudFor(session, game, last, now));
     if (!glCubeDraw(last.found, last.rvec, last.tvec)) break;
   }

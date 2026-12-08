@@ -54,6 +54,8 @@ Les programmes se lancent depuis `build/` : les chemins par défaut (`../assets`
 | `--casque ip[:port]` | envoie la pose et l'image du jeu à l'app Quest (voir [quest/README.md](quest/README.md)) |
 | `--son-pc` | garde le son sur le PC avec `--casque` |
 | `--donnees dir` | enregistre chaque partie jouée (tilt, notes, jugements, score) dans `dir` pour entraîner l'IA |
+| `--ia-modele dir` | l'IA (`policy.bin` + `policy.json` de `tools/train.py`) joue à la place du tilt ; `REVA_IA_DEBUG=1` affiche ses actions |
+| `--spectateur` | avec `--ia-modele` : sans caméra, feuille virtuelle penchée par l'IA sur fond VR ; seul argument : la map |
 | `-h`, `--help` | aide |
 
 Exemples, avec les données du sujet ([input.jpg](https://mavromatis.org/ravm/input.jpg), [input.mp4](https://mavromatis.org/ravm/input.mp4), [input_camera.yaml](https://mavromatis.org/ravm/input_camera.yaml)) placées dans `data/` :

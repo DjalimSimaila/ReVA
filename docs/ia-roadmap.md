@@ -11,59 +11,78 @@ l'IA. L'IA est entraînée sur des parties du jeu (pas un modèle générique).
 - `DatasetRecorder` (`include/game/dataset.hpp`, `src/game/dataset.cpp`) enregistre une
   partie par dossier : `meta.json`, `frames.csv`, `events.csv`, `result.json`.
 - Option `--donnees dir` (alias `--dataset`), démarrage/arrêt automatique par phase de jeu.
-- Build complet et `reva_tests` non rejoués dans l'environnement de dev (pas d'OpenCV/CMake) :
-  à valider.
+- Build complet et `reva_tests` OK (nécessite de relancer `cmake -S . -B build` après ajout de
+  fichiers : les sources sont listées par `GLOB`).
+- `tools/dataset.py` (stdlib seule) : `check` (cohérence), `stats`, `samples` (nettoyage,
+  fenêtres, split par session, normalisation) ; validé sur les premières vraies parties
+  (`build/data`, map digital-scream, mode Position).
+- Correctif : un redémarrage (touches R/H) clôt la partie en cours (`outcome: restarted`) ;
+  avant, la partie redémarrée s'ajoutait au même dossier (sessions antérieures concernées :
+  `check` les signale). Les pauses coupent les fenêtres d'échantillons (« morceaux »).
 
 ## Phase 1 — Valider la collecte
 
-- [ ] Compiler (`nix develop`, `cmake -S . -B build -G Ninja && cmake --build build`).
-- [ ] Lancer `./reva_tests` (dont `testNoteEvents`).
+- [x] Compiler (`nix develop`, `cmake -S . -B build -G Ninja && cmake --build build`).
+- [x] Lancer `./reva_tests` (dont `testNoteEvents`).
 - [ ] Enregistrer plusieurs vraies parties dans les 2 modes (Position et Tap), avec et sans
       holds, et vérifier `meta.json` / `frames.csv` / `events.csv` / `result.json`.
-- [ ] Vérifier la cohérence : `song_t` continu, `judged` = somme des `events`, dernier
+- [ ] Vérifier la cohérence (`python3 tools/dataset.py check data/`) : `song_t` continu, `judged` = somme des `events`, dernier
       jugement == dernière ligne de `events.csv`, `result.json` == état final.
 - [ ] Vérifier le coût : aucun impact visible sur les FPS (panneau touche `F`).
 - [ ] Décider du volume cible (ex. 30–60 min de jeu, plusieurs joueurs/maps) et des maps
       d'entraînement / de validation (split par partie, jamais par frame).
-- [ ] Vérifier que les dossiers `data/**` restent hors git.
+- [x] Vérifier que les dossiers `data/**` restent hors git.
 
 ## Phase 2 — Outillage données
 
-- [ ] Script de chargement/agrégation (Python) : lit les sessions, filtre les frames hors
+- [x] Script de chargement/agrégation (Python) : lit les sessions, filtre les frames hors
       `Play`/pause et les frames sans feuille, concatène `frames.csv` + `events.csv`.
-- [ ] Statistiques : durée, frames/s, distribution des jugements, erreur de timing, taux de
+- [x] Statistiques : durée, frames/s, distribution des jugements, erreur de timing, taux de
       Miss, couverture des directions, nombre de holds.
-- [ ] Nettoyage : retirer les frames `found=0`/non calibrées, gérer les pauses et les
+- [x] Nettoyage : retirer les frames `found=0`/non calibrées, gérer les pauses et les
       redémarrages, dédupliquer les frames si le rendu dépasse 60 Hz.
-- [ ] Construction des échantillons : fenêtre temporelle (ex. 0,5–1 s de tilt) + notes à
+- [x] Construction des échantillons : fenêtre temporelle (ex. 0,5–1 s de tilt) + notes à
       venir (`nI_dt/dir/hold`) + état (score, combo, PV) → cible d'action.
-- [ ] Split train/validation/test par session, normalisation (angles, temps) sauvegardée.
+- [x] Split train/validation/test par session, normalisation (angles, temps) sauvegardée.
 
 ## Phase 3 — Entraînement de l'IA
 
-- [ ] Choisir l'approche (recommandé : imitation du tilt humain, puis affinage éventuel par
+- [x] Choisir l'approche : **imitation du tilt continu** (décidé) (recommandé : imitation du tilt humain, puis affinage éventuel par
       simulation) :
   - imitation : prédire le tilt continu (`right`, `up`) ou la direction active ;
   - RL / simulation : rejouer `RhythmGame` sans rendu, très rapidement, pour optimiser le
     score (la logique de jeu est déjà pure et testable).
-- [ ] Choisir la sortie : tilt continu (2 valeurs) ou action discrète (5 états : neutre +
+- [x] Choisir la sortie : **tilt continu `(right, up)` en degrés** (décidé) ; tilt continu (2 valeurs) ou action discrète (5 états : neutre +
       4 directions) ; vérifier la compatibilité avec `TiltDetector`/`GameSession`.
-- [ ] Modèle léger (MLP ou petit récurrent) et boucle d'entraînement hors ligne.
+- [x] Modèle léger et boucle d'entraînement : `tools/train.py` (PyTorch, MLP 2x64 tanh),
+      entrées = notes à venir seulement (l'historique de tilt, option `--historique`, fait
+      copier l'image précédente et dérive en boucle fermée).
+- [ ] Données : premier essai (1 session d'entraînement, ~2 min) en surapprentissage net
+      (MAE 8° en train, 12° en val, ~ neutre en test) ; il faut beaucoup plus de parties.
+- [x] Simulateur `reva_sim modele/ map.json [position|tap]` (logique exacte du jeu, sans
+      caméra) : 1er modèle (~6 parties, 1 map) = 78 % de précision sur digital-scream
+      (échec à 128 s), 76 % sur digital-screen, 53–66 % sur demo/tilt (jamais vues).
 - [ ] Évaluation : score, précision, distribution Perfect/Great/Good/Bad/Miss, erreur de
       timing, taux de holds tenus, comparaison à l'humain et à une baseline « parfaite ».
-- [ ] Export des poids dans un format simple (binaire/`npz`/header C++) + versionnage.
+- [x] Export des poids : `policy.bin` (format dans `train.py:write_bin`) + `policy.json` ; format simple (binaire/`npz`/header C++) + versionnage.
 - [ ] (Si RL) définir récompense (score, précision, pénalité de Miss) et curriculum de maps.
 
 ## Phase 4 — Inférence C++ locale
 
-- [ ] Runtime d'inférence minimal (pas de dépendance lourde, pas de réseau), < 1 ms/image.
-- [ ] Charger le modèle une fois au démarrage ; zéro allocation par frame (buffers réutilisés).
-- [ ] Ajouter une source d'entrée IA dans `GameSession` (aujourd'hui `Source {Tilt, Keyboard}`)
+- [x] Runtime d'inférence minimal : `TiltPolicy` (`include/ai/policy.hpp`), ~4 µs/image ;
+      au chargement, vérifie le vecteur de contrôle de `policy.json` (même sortie que PyTorch).
+- [x] Charger le modèle une fois au démarrage ; zéro allocation par frame (buffers réutilisés).
+- [x] Source `GameSession::Ai` ; le tilt IA passe par `TiltDetector::feed` (mêmes seuils et
+      hystérésis que l'humain) qui produit les appuis/relâchements. Ajouter une source d'entrée IA dans `GameSession` (aujourd'hui `Source {Tilt, Keyboard}`)
       pour injecter taps/relâchements et/ou tilt continu, en respectant la latence.
-- [ ] Brancher dans `src/main.cpp` : produire l'observation depuis `RhythmGame::notes()` +
+- [x] (Joueur 1 pour l'instant, en attendant la phase 5) Brancher dans `src/main.cpp` : produire l'observation depuis `RhythmGame::notes()` +
       `TiltDetector`, calculer l'action, la router vers la session du joueur 2.
-- [ ] Option CLI : `--ia-modele fichier`, `--joueur2 ia` ; mode debug (afficher l'action IA).
-- [ ] Tests : rejeu d'une session enregistrée, déterminisme, latence, absence de fuite.
+- [x] `--ia-modele dir` (l'IA remplace le tilt, collecte `--donnees` désactivée), debug
+      `REVA_IA_DEBUG=1`.
+- [ ] `--joueur2 ia` (phase 5) ; affichage de l'action IA dans le HUD.
+- [x] Tests `testPolicy` (observation, passe avant, redémarrage, partie complète sans Miss)
+      et `testTiltFeed`.
+- [ ] Rejeu d'une session enregistrée : comparer le tilt IA au tilt humain image par image.
 
 ## Phase 5 — Architecture 2 joueurs
 
@@ -97,7 +116,6 @@ l'IA. L'IA est entraînée sur des parties du jeu (pas un modèle générique).
 
 ## Décisions ouvertes
 
-- Sortie IA continue (tilt) vs discrète (directions) et mode de jeu associé (Position/Tap).
-- Imitation seule ou imitation + RL par simulation.
+- Imitation + RL par simulation plus tard ? (l'imitation seule est retenue pour commencer).
 - Feuille partagée ou deux feuilles ; deux fenêtres ou écran scindé.
 - Volume et diversité des données ; critère d'acceptation de l'IA (score/précision).

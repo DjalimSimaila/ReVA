@@ -6,3 +6,4 @@ calibrate
 **.yaml
 test**
 data/**
+__pycache__/
