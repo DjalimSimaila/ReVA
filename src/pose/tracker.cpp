@@ -3,14 +3,15 @@
 #include <algorithm>
 #include <opencv2/imgproc.hpp>
 
+#include "config.hpp"
 #include "vision/utils.hpp"
 
 namespace reva {
 
   namespace {
-    constexpr double FORGET_SEC = 0.5;      // feuille perdue : on oublie les coins
-    constexpr int SHEET_DOUBT_FRAMES = 10;  // frames avant de changer portrait/paysage
-    constexpr double SHEET_DOUBT_PX = 1.0;
+    using config::FORGET_SEC;          // feuille perdue : on oublie les coins
+    using config::SHEET_DOUBT_FRAMES;  // frames avant de changer portrait/paysage
+    using config::SHEET_DOUBT_PX;
   }
 
   SheetTracker::SheetTracker(VisionProcessor& vision)
@@ -38,7 +39,7 @@ namespace reva {
       lastFound_ = -1.0;
     }
 
-    res.mask = vision_.getPaperMask(frame, seed_, 15, 8);
+    res.mask = vision_.getPaperMask(frame, seed_, config::GROW_SATURATION_TOL, config::GROW_STEP);
     res.quad = vision_.getPaperQuad(vision_.getPaperContours(res.mask));
 
     if (res.quad.size() == 4) {

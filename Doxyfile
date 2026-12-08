@@ -1,0 +1,47 @@
+# Documentation Doxygen de ReVA.
+#   doxygen Doxyfile                  (depuis la racine du dépôt)
+#   cmake --build build --target doc  (même chose via CMake)
+# Résultat : build/doc/html/index.html
+
+PROJECT_NAME           = "ReVA"
+PROJECT_BRIEF          = "Réalité augmentée sur feuille A4 : suivi, pose, jeu de rythme à inclinaison"
+OUTPUT_DIRECTORY       = build/doc
+OUTPUT_LANGUAGE        = French
+INPUT_ENCODING         = UTF-8
+
+INPUT                  = README.md \
+                         docs \
+                         include \
+                         src \
+                         tools/bench.cpp
+FILE_PATTERNS          = *.hpp *.cpp *.md
+RECURSIVE              = YES
+EXCLUDE                = src/audio/miniaudio.cpp
+USE_MDFILE_AS_MAINPAGE = README.md
+IMAGE_PATH             = images docs
+EXAMPLE_PATH           = .
+
+EXTRACT_ALL            = YES
+EXTRACT_PRIVATE        = NO
+EXTRACT_STATIC         = YES
+EXTRACT_ANON_NSPACES   = NO
+JAVADOC_AUTOBRIEF      = YES
+QT_AUTOBRIEF           = YES
+MARKDOWN_SUPPORT       = YES
+BUILTIN_STL_SUPPORT    = YES
+SOURCE_BROWSER         = YES
+INLINE_SOURCES         = NO
+REFERENCED_BY_RELATION = YES
+REFERENCES_RELATION    = YES
+SORT_MEMBER_DOCS       = NO
+
+WARN_IF_UNDOCUMENTED   = NO
+WARN_NO_PARAMDOC       = NO
+QUIET                  = YES
+
+GENERATE_HTML          = YES
+HTML_OUTPUT            = html
+GENERATE_TREEVIEW      = YES
+GENERATE_LATEX         = NO
+HAVE_DOT               = NO
+CLASS_GRAPH            = YES

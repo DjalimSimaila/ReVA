@@ -46,3 +46,29 @@ add_executable(reva_tests tests/tests.cpp
 target_include_directories(reva_tests PRIVATE include ${OpenCV_INCLUDE_DIRS})
 target_link_libraries(reva_tests ${OpenCV_LIBS})
 add_test(NAME reva_tests COMMAND reva_tests)
+
+# Validation sur données réelles (image, vidéo, caméra), sans fenêtre OpenGL :
+#   ./reva_bench ../data/input.jpg ../data/input_camera.yaml --sortie resultat.png
+add_executable(reva_bench tools/bench.cpp
+  src/vision/vision.cpp src/vision/growRegion.cpp src/vision/toGrayScale.cpp
+  src/vision/findPaperSheet.cpp
+  src/pose/pose.cpp src/pose/tracker.cpp src/pose/smoothing.cpp src/pose/tilt.cpp
+  src/pose/PointPredictor.cpp
+  src/net/mjpeg_stream.cpp src/net/net.cpp)
+target_include_directories(reva_bench PRIVATE include ${OpenCV_INCLUDE_DIRS})
+target_link_libraries(reva_bench ${OpenCV_LIBS} Threads::Threads)
+if(WIN32)
+  target_link_libraries(reva_bench ws2_32)
+endif()
+
+# Documentation Doxygen : `cmake --build . --target doc` -> <racine>/build/doc/html/index.html
+find_package(Doxygen QUIET)
+if(DOXYGEN_FOUND)
+  add_custom_target(doc
+    COMMAND ${DOXYGEN_EXECUTABLE} ${CMAKE_SOURCE_DIR}/Doxyfile
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+    COMMENT "Generation de la documentation Doxygen"
+    VERBATIM)
+else()
+  message(STATUS "Doxygen introuvable : cible 'doc' indisponible (doxygen Doxyfile a la main)")
+endif()

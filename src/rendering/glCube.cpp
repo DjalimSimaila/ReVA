@@ -8,8 +8,10 @@
 #include "cv_compat.hpp"
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
+#include <opencv2/videoio.hpp>
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -20,6 +22,7 @@
 #include <vector>
 
 #include "game/game.hpp"
+#include "config.hpp"
 #include "game/lanes.hpp"
 #include "rendering/renderer.hpp"
 #include "pose/tilt.hpp"
@@ -503,15 +506,279 @@ glm::mat4 projectionFromK(const cv::Mat& K, int W, int H, float near, float far)
 
 glm::mat4 modelViewFromPose(const cv::Mat& rvec, const cv::Mat& tvec) {
   cv::Mat R;
-  cv::Rodrigues(rvec, R); 
+  cv::Rodrigues(rvec, R);
   glm::mat4 M(1.f);
   for (int r = 0; r < 3; ++r) {
-    for (int c = 0; c < 3; ++c) M[c][r] = (float)R.at<double>(r, c); 
-    M[3][r] = (float)tvec.at<double>(r);                            
+    for (int c = 0; c < 3; ++c) M[c][r] = (float)R.at<double>(r, c);
+    M[3][r] = (float)tvec.at<double>(r);
   }
   return M;
 }
-}  
+
+// ---------------------------------------------------------------------------------------
+// Scène AR de démonstration (touche C) : cube éclairé posé sur la feuille, axes X/Y/Z et
+// cercles aux 4 coins, avec le code couleur de reva::config::CORNER_RGB.
+// ---------------------------------------------------------------------------------------
+
+// Éclairage Blinn-Phong en repère caméra (OpenCV : x droite, y bas, z devant).
+const char* litVertexSrc = R"(
+#version 330 core
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec3 aNormal;
+uniform mat4 uMVP;
+uniform mat4 uMV;
+out vec3 vPos;
+out vec3 vNormal;
+void main() {
+  vPos = (uMV * vec4(aPos, 1.0)).xyz;
+  vNormal = mat3(uMV) * aNormal;   // uMV est rigide : pas besoin d'inverse-transposée
+  gl_Position = uMVP * vec4(aPos, 1.0);
+}
+)";
+
+const char* litFragmentSrc = R"(
+#version 330 core
+in vec3 vPos;
+in vec3 vNormal;
+uniform vec3 uColor;
+uniform vec3 uLightPos;   // repère caméra (mm)
+uniform float uAlpha;
+out vec4 FragColor;
+void main() {
+  vec3 N = normalize(vNormal);
+  vec3 V = normalize(-vPos);
+  if (dot(N, V) < 0.0) N = -N;
+  vec3 L = normalize(uLightPos - vPos);
+  vec3 H = normalize(L + V);
+  float ambient = 0.40;
+  float diffuse = 0.60 * max(dot(N, L), 0.0);
+  float specular = 0.45 * pow(max(dot(N, H), 0.0), 48.0);
+  FragColor = vec4(uColor * (ambient + diffuse) + vec3(specular), uAlpha);
+}
+)";
+
+GLuint litProgram = 0, cubeVao = 0, cubeVbo = 0, edgeVao = 0, edgeVbo = 0;
+GLuint circleVao = 0, circleVbo = 0;
+GLint litMvpLoc = -1, litMvLoc = -1, litColorLoc = -1, litLightLoc = -1, litAlphaLoc = -1;
+const int CIRCLE_SEGMENTS = 40;
+bool arSceneEnabled = false;
+
+GLuint linkProgram(const char* vsSrc, const char* fsSrc) {
+  GLuint vs = compileShader(GL_VERTEX_SHADER, vsSrc);
+  GLuint fs = compileShader(GL_FRAGMENT_SHADER, fsSrc);
+  GLuint p = glCreateProgram();
+  glAttachShader(p, vs);
+  glAttachShader(p, fs);
+  glLinkProgram(p);
+  glDeleteShader(vs);
+  glDeleteShader(fs);
+  GLint ok = 0;
+  glGetProgramiv(p, GL_LINK_STATUS, &ok);
+  if (!ok) {
+    char log[512];
+    glGetProgramInfoLog(p, 512, nullptr, log);
+    std::cerr << "Erreur d'edition de liens du shader :\n" << log << std::endl;
+  }
+  return p;
+}
+
+void initArScene() {
+  litProgram = linkProgram(litVertexSrc, litFragmentSrc);
+  litMvpLoc = glGetUniformLocation(litProgram, "uMVP");
+  litMvLoc = glGetUniformLocation(litProgram, "uMV");
+  litColorLoc = glGetUniformLocation(litProgram, "uColor");
+  litLightLoc = glGetUniformLocation(litProgram, "uLightPos");
+  litAlphaLoc = glGetUniformLocation(litProgram, "uAlpha");
+
+  // Cube unité [-0.5, 0.5]² x [0, 1] : base sur la feuille, Z vers la caméra.
+  // 6 faces x 2 triangles x 3 sommets, (position, normale).
+  struct Face { glm::vec3 n, u, v; };
+  const Face faces[6] = {
+      {{0, 0, 1}, {1, 0, 0}, {0, 1, 0}},  {{0, 0, -1}, {0, 1, 0}, {1, 0, 0}},
+      {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}},  {{-1, 0, 0}, {0, 0, 1}, {0, 1, 0}},
+      {{0, 1, 0}, {0, 0, 1}, {1, 0, 0}},  {{0, -1, 0}, {1, 0, 0}, {0, 0, 1}},
+  };
+  std::vector<float> cube;
+  const glm::vec3 centre(0.f, 0.f, 0.5f);
+  for (const Face& f : faces) {
+    const glm::vec3 c = centre + 0.5f * f.n;
+    const glm::vec3 q[4] = {c - 0.5f * f.u - 0.5f * f.v, c + 0.5f * f.u - 0.5f * f.v,
+                            c + 0.5f * f.u + 0.5f * f.v, c - 0.5f * f.u + 0.5f * f.v};
+    const int idx[6] = {0, 1, 2, 2, 3, 0};
+    for (int i : idx) {
+      cube.insert(cube.end(), {q[i].x, q[i].y, q[i].z, f.n.x, f.n.y, f.n.z});
+    }
+  }
+  glGenVertexArrays(1, &cubeVao);
+  glGenBuffers(1, &cubeVbo);
+  glBindVertexArray(cubeVao);
+  glBindBuffer(GL_ARRAY_BUFFER, cubeVbo);
+  glBufferData(GL_ARRAY_BUFFER, cube.size() * sizeof(float), cube.data(), GL_STATIC_DRAW);
+  glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void*)0);
+  glEnableVertexAttribArray(0);
+  glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void*)(3 * sizeof(float)));
+  glEnableVertexAttribArray(1);
+
+  // Arêtes du même cube (12 segments) pour le contour.
+  // Légèrement plus grandes que les faces : pas de scintillement (z-fighting).
+  const float e = 0.504f, top = 1.004f;
+  const glm::vec3 p[8] = {{-e, -e, 0}, {e, -e, 0}, {e, e, 0}, {-e, e, 0},
+                          {-e, -e, top}, {e, -e, top}, {e, e, top}, {-e, e, top}};
+  std::vector<float> edges;
+  for (int i = 0; i < 4; ++i) {
+    const int pairs[3][2] = {{i, (i + 1) % 4}, {i + 4, (i + 1) % 4 + 4}, {i, i + 4}};
+    for (const auto& pr : pairs)
+      for (int k : pr) edges.insert(edges.end(), {p[k].x, p[k].y, p[k].z});
+  }
+  glGenVertexArrays(1, &edgeVao);
+  glGenBuffers(1, &edgeVbo);
+  glBindVertexArray(edgeVao);
+  glBindBuffer(GL_ARRAY_BUFFER, edgeVbo);
+  glBufferData(GL_ARRAY_BUFFER, edges.size() * sizeof(float), edges.data(), GL_STATIC_DRAW);
+  glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void*)0);
+  glEnableVertexAttribArray(0);
+
+  // Disque unité (éventail de triangles), utilisé pour les coins et le témoin REC.
+  std::vector<float> circle = {0.f, 0.f, 0.f};
+  for (int i = 0; i <= CIRCLE_SEGMENTS; ++i) {
+    const float a = 2.f * 3.14159265f * i / CIRCLE_SEGMENTS;
+    circle.insert(circle.end(), {std::cos(a), std::sin(a), 0.f});
+  }
+  glGenVertexArrays(1, &circleVao);
+  glGenBuffers(1, &circleVbo);
+  glBindVertexArray(circleVao);
+  glBindBuffer(GL_ARRAY_BUFFER, circleVbo);
+  glBufferData(GL_ARRAY_BUFFER, circle.size() * sizeof(float), circle.data(), GL_STATIC_DRAW);
+  glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void*)0);
+  glEnableVertexAttribArray(0);
+  glBindVertexArray(0);
+  glBindBuffer(GL_ARRAY_BUFFER, 0);
+}
+
+// Disque plein dans le plan XY du modèle donné (programme de base, uMVP).
+void drawDisc(const glm::mat4& mvp, const glm::vec3& color, float alpha = 1.f) {
+  glUseProgram(program);
+  glUniformMatrix4fv(mvpLoc, 1, GL_FALSE, glm::value_ptr(mvp));
+  glUniform3fv(colorLoc, 1, glm::value_ptr(color));
+  glUniform1f(alphaLoc, alpha);
+  glBindVertexArray(circleVao);
+  glDrawArrays(GL_TRIANGLE_FAN, 0, CIRCLE_SEGMENTS + 2);
+  glBindVertexArray(0);
+}
+
+void drawArScene() {
+  if (!hasPose || !arSceneEnabled) return;
+  using namespace reva::config;
+  const glm::mat4 mv = lastModelView;
+
+  // 1) Cercles aux coins (anneau blanc + disque coloré), juste au-dessus de la feuille.
+  glDisable(GL_DEPTH_TEST);
+  const glm::vec2 corners[4] = {{-sheetW_ / 2, sheetH_ / 2}, {sheetW_ / 2, sheetH_ / 2},
+                                {sheetW_ / 2, -sheetH_ / 2}, {-sheetW_ / 2, -sheetH_ / 2}};
+  for (int i = 0; i < 4; ++i) {
+    glm::mat4 m = glm::translate(glm::mat4(1.f), glm::vec3(corners[i], 0.5f));
+    drawDisc(proj * mv * glm::scale(m, glm::vec3(AR_CORNER_RADIUS_MM * 1.25f)), glm::vec3(1.f));
+    const glm::vec3 c(CORNER_RGB[i][0], CORNER_RGB[i][1], CORNER_RGB[i][2]);
+    drawDisc(proj * mv * glm::scale(m, glm::vec3(AR_CORNER_RADIUS_MM)), c);
+  }
+  glEnable(GL_DEPTH_TEST);
+
+  // 2) Cube éclairé (Blinn-Phong), la lumière est au-dessus à gauche de la caméra.
+  glClear(GL_DEPTH_BUFFER_BIT);  // le cube n'est caché que par lui-même
+  const glm::mat4 cubeModel = glm::scale(glm::mat4(1.f),
+      glm::vec3(AR_CUBE_SIDE_MM, AR_CUBE_SIDE_MM, AR_CUBE_SIDE_MM));
+  const glm::mat4 cubeMv = mv * cubeModel;
+  glUseProgram(litProgram);
+  glUniformMatrix4fv(litMvpLoc, 1, GL_FALSE, glm::value_ptr(proj * cubeMv));
+  glUniformMatrix4fv(litMvLoc, 1, GL_FALSE, glm::value_ptr(cubeMv));
+  glUniform3f(litColorLoc, 0.95f, 0.55f, 0.15f);
+  glUniform3f(litLightLoc, -300.f, -500.f, -200.f);  // en haut à gauche, derrière la caméra
+  glUniform1f(litAlphaLoc, 1.f);
+  glBindVertexArray(cubeVao);
+  glDrawArrays(GL_TRIANGLES, 0, 36);
+
+  // Contour du cube.
+  glUseProgram(program);
+  glUniformMatrix4fv(mvpLoc, 1, GL_FALSE, glm::value_ptr(proj * cubeMv));
+  glUniform3f(colorLoc, 0.1f, 0.05f, 0.f);
+  glUniform1f(alphaLoc, 1.f);
+  glDepthFunc(GL_LEQUAL);
+  glBindVertexArray(edgeVao);
+  glLineWidth(2.f);
+  glDrawArrays(GL_LINES, 0, 24);
+  glDepthFunc(GL_LESS);
+
+  // 3) Axes du repère de la feuille (X rouge, Y vert, Z bleu), depuis son centre.
+  const float L = AR_AXIS_LENGTH_MM;
+  const float verts[18] = {0, 0, 0, L, 0, 0, 0, 0, 0, 0, L, 0, 0, 0, 0, 0, 0, L};
+  glDisable(GL_DEPTH_TEST);
+  glBindVertexArray(axisVao);
+  glBindBuffer(GL_ARRAY_BUFFER, axisVbo);
+  glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(verts), verts);
+  glUniformMatrix4fv(mvpLoc, 1, GL_FALSE, glm::value_ptr(proj * mv));
+  glLineWidth(3.f);
+  glUniform3f(colorLoc, 1.f, 0.15f, 0.15f);
+  glDrawArrays(GL_LINES, 0, 2);
+  glUniform3f(colorLoc, 0.15f, 1.f, 0.15f);
+  glDrawArrays(GL_LINES, 2, 2);
+  glUniform3f(colorLoc, 0.2f, 0.4f, 1.f);
+  glDrawArrays(GL_LINES, 4, 2);
+  glLineWidth(1.f);
+  glBindVertexArray(0);
+  glEnable(GL_DEPTH_TEST);
+}
+
+void closeArScene() {
+  glDeleteProgram(litProgram);
+  const GLuint vaos[3] = {cubeVao, edgeVao, circleVao};
+  const GLuint vbos[3] = {cubeVbo, edgeVbo, circleVbo};
+  glDeleteVertexArrays(3, vaos);
+  glDeleteBuffers(3, vbos);
+  litProgram = cubeVao = cubeVbo = edgeVao = edgeVbo = circleVao = circleVbo = 0;
+}
+
+// ---------------------------------------------------------------------------------------
+// Enregistrement vidéo de la fenêtre (touche E, option --enregistrer) : glReadPixels,
+// conversion RGB -> BGR, retournement vertical, redimensionnement, cv::VideoWriter.
+// Le fichier est à cadence fixe (RECORD_FPS) et suit le temps réel : une image est
+// dupliquée si le rendu ralentit, sautée s'il va plus vite que RECORD_FPS.
+// ---------------------------------------------------------------------------------------
+cv::VideoWriter recorder;
+std::string recordPath;
+cv::Size recordSize;
+double recordStart = 0.0;
+long recordFrames = 0;
+
+void recordFrame(int w, int h) {
+  if (!recorder.isOpened()) return;
+  const double elapsed = glfwGetTime() - recordStart;
+  const long target = (long)(elapsed * reva::config::RECORD_FPS) + 1;
+  if (recordFrames >= target) return;  // rendu plus rapide que la vidéo : on saute
+
+  cv::Mat rgb(h, w, CV_8UC3), bgr;
+  glPixelStorei(GL_PACK_ALIGNMENT, 1);
+  glReadBuffer(GL_BACK);
+  glReadPixels(0, 0, w, h, GL_RGB, GL_UNSIGNED_BYTE, rgb.data);
+  cv::flip(rgb, rgb, 0);                       // OpenGL : origine en bas à gauche
+  cv::cvtColor(rgb, bgr, cv::COLOR_RGB2BGR);   // OpenCV : BGR
+  if (bgr.size() != recordSize) cv::resize(bgr, bgr, recordSize, 0, 0, cv::INTER_AREA);
+  // Rendu en retard : on rattrape en dupliquant (au plus 5 images d'un coup).
+  for (int n = 0; recordFrames < target && n < 5; ++n, ++recordFrames) recorder.write(bgr);
+  recordFrames = std::max(recordFrames, target);
+}
+
+// Témoin d'enregistrement (point rouge clignotant en haut à droite), dessiné APRÈS la
+// lecture des pixels : il n'apparaît pas dans la vidéo.
+void drawRecordIndicator(int w, int h) {
+  if (!recorder.isOpened() || std::fmod(glfwGetTime(), 1.0) > 0.6) return;
+  const float r = 0.035f;
+  glm::mat4 m = glm::translate(glm::mat4(1.f), glm::vec3(1.f - 2.f * r, 1.f - 2.f * r * w / h, 0.f));
+  m = glm::scale(m, glm::vec3(r, r * w / h, 1.f));
+  glDisable(GL_DEPTH_TEST);
+  drawDisc(m, glm::vec3(0.95f, 0.1f, 0.1f));
+  glEnable(GL_DEPTH_TEST);
+}
+}
 
 void glCubeSetBackground(const cv::Mat& bgrFrame) {
   if (!bgEnabled || bgrFrame.empty()) return;
@@ -1017,8 +1284,46 @@ bool glCubeInit(const CameraParams& cam, cv::Size size) {
   proj = projectionFromK(cam.K, size.width, size.height, 10.f, 10000.f);  
 
   initBackground();
+  initArScene();
   return true;
 }
+
+void glCubeToggleArScene() { arSceneEnabled = !arSceneEnabled; }
+void glCubeSetArScene(bool enabled) { arSceneEnabled = enabled; }
+bool glCubeArSceneEnabled() { return arSceneEnabled; }
+
+bool glStartRecording(const std::string& path) {
+  if (!window) return false;
+  glStopRecording();
+  int w, h;
+  glfwGetFramebufferSize(window, &w, &h);
+  // Redimensionnement : plus grand côté borné, dimensions paires (exigées par les codecs).
+  const double s = std::min(1.0, (double)reva::config::RECORD_MAX_SIDE / std::max(w, h));
+  recordSize = cv::Size(std::max(2, (int)(w * s) / 2 * 2), std::max(2, (int)(h * s) / 2 * 2));
+  std::string ext = path.size() > 4 ? path.substr(path.size() - 4) : "";
+  for (char& c : ext) c = (char)std::tolower((unsigned char)c);
+  const int fourcc = ext == ".mp4" ? cv::VideoWriter::fourcc('m', 'p', '4', 'v')
+                                   : cv::VideoWriter::fourcc('M', 'J', 'P', 'G');
+  if (!recorder.open(path, fourcc, reva::config::RECORD_FPS, recordSize)) {
+    std::cerr << "Enregistrement impossible : " << path << std::endl;
+    return false;
+  }
+  recordPath = path;
+  recordStart = glfwGetTime();
+  recordFrames = 0;
+  std::cout << "Enregistrement : " << path << " (" << recordSize.width << "x"
+            << recordSize.height << " @ " << reva::config::RECORD_FPS << " i/s)" << std::endl;
+  return true;
+}
+
+void glStopRecording() {
+  if (!recorder.isOpened()) return;
+  recorder.release();
+  std::cout << "Enregistrement termine : " << recordPath << " (" << recordFrames
+            << " images, " << recordFrames / reva::config::RECORD_FPS << " s)" << std::endl;
+}
+
+bool glIsRecording() { return recorder.isOpened(); }
 
 bool glCubeDraw(bool found, const cv::Mat& rvec, const cv::Mat& tvec) {
   if (!window) return false;
@@ -1077,6 +1382,9 @@ bool glCubeDraw(bool found, const cv::Mat& rvec, const cv::Mat& tvec) {
   // Plan de référence du tilt + axes de la feuille, toujours visibles par-dessus.
   if (hasPose && tiltPlaneEnabled) drawTiltReference();
 
+  // Scène AR de démonstration (cube éclairé, axes, cercles aux coins). Touche C.
+  drawArScene();
+
   drawHud(fbW, fbH);
 
   if (mirrorEnabled && gamePtr && rhythmReady) {
@@ -1095,6 +1403,8 @@ bool glCubeDraw(bool found, const cv::Mat& rvec, const cv::Mat& tvec) {
     captureRequested = false;
     saveFramebuffer(fbW, fbH);
   }
+  recordFrame(fbW, fbH);
+  drawRecordIndicator(fbW, fbH);
 
   glfwSwapBuffers(window); 
   glfwPollEvents();     
@@ -1106,7 +1416,9 @@ bool glCubeDraw(bool found, const cv::Mat& rvec, const cv::Mat& tvec) {
 void glCubeClose() {
   if (!window) return;
   glfwMakeContextCurrent(window);
+  glStopRecording();
   glRhythmClose();
+  closeArScene();
   glDeleteVertexArrays(1, &vao);
   glDeleteBuffers(1, &vbo);
   glDeleteBuffers(1, &ebo);

@@ -1,3 +1,7 @@
+/**
+ * @file utils.hpp
+ * @brief Fonctions de traitement d'image : niveaux de gris, croissance de région, MSER.
+ */
 #ifndef UTILS
 #define UTILS
 

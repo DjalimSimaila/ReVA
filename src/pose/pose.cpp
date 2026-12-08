@@ -88,11 +88,17 @@ bool loadCameraParams(const std::string& path, CameraParams& cam, cv::Size frame
     int calibW = 0, calibH = 0;
     fs["image_width"] >> calibW;
     fs["image_height"] >> calibH;
+    if (calibW <= 0 || calibH <= 0) {
+      // Résolution de calibration absente (cas du input_camera.yaml du sujet) : on la
+      // déduit du point principal, supposé au centre de l'image calibrée. Sans cela, K
+      // serait appliquée telle quelle à des images réduites (pose fausse d'un facteur 2).
+      calibW = (int)std::lround(2.0 * cam.K.at<double>(0, 2));
+      calibH = (int)std::lround(2.0 * cam.K.at<double>(1, 2));
+      std::cerr << path << " : image_width/image_height absents, calibration supposee en "
+                << calibW << "x" << calibH << " (2 cx x 2 cy)." << std::endl;
+    }
     if (calibW > 0 && calibH > 0)
       scaleIntrinsics(cam, cv::Size(calibW, calibH), frameSize);
-    else
-      std::cerr << path << " : image_width/image_height absents, K utilisee sans mise a"
-                   " l'echelle." << std::endl;
   }
 
   // Le miroir doit rester APRÈS la mise à l'échelle de K sur frameSize.

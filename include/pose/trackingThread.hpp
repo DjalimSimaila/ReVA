@@ -1,3 +1,7 @@
+/**
+ * @file trackingThread.hpp
+ * @brief Threads de capture et de vision : le rendu n'attend jamais la caméra.
+ */
 #ifndef TRACKING_THREAD_HPP
 #define TRACKING_THREAD_HPP
 
@@ -12,22 +16,22 @@
 
 namespace reva {
 
-  // Horloge commune (monotone), en secondes.
+  /// Horloge commune (monotone), en secondes.
   inline double monotonicSec() {
     return std::chrono::duration<double>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
   }
 
-  // Deux threads : capture (toujours l'image la plus récente, datée) et vision.
-  // Le rendu n'attend donc jamais la caméra.
+  /// Deux threads : capture (toujours l'image la plus récente, datée) et vision.
+  /// Le rendu n'attend donc jamais la caméra.
   class TrackingThread {
     public:
       explicit TrackingThread(VisionProcessor& vision);
       ~TrackingThread();
 
-      // Dernier résultat s'il est nouveau depuis le dernier appel.
+      /// Dernier résultat s'il est nouveau depuis le dernier appel.
       bool poll(TrackResult& out);
-      // Taps accumulés : aucun n'est perdu même si un résultat a été sauté.
+      /// Taps accumulés : aucun n'est perdu même si un résultat a été sauté.
       std::vector<TapEvent> takeTaps();
       bool ended() const { return ended_; }
 
@@ -56,7 +60,7 @@ namespace reva {
       bool hasResult_ = false;
       std::vector<TapEvent> taps_;
 
-      std::thread captureThread_, visionThread_;  // en dernier : démarrent après le reste
+      std::thread captureThread_, visionThread_;  ///< en dernier : démarrent après le reste
   };
 
 }

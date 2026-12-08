@@ -1,3 +1,7 @@
+/**
+ * @file cv_compat.hpp
+ * @brief Compatibilité des en-têtes OpenCV 4 / OpenCV 5.
+ */
 #pragma once
 #include <opencv2/imgproc.hpp>
 

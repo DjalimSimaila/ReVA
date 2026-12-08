@@ -1,3 +1,7 @@
+/**
+ * @file prediction.hpp
+ * @brief Filtre de Kalman 2D (position + vitesse) appliqué à chaque coin de la feuille.
+ */
 #ifndef POINT_PREDICTOR
 #define POINT_PREDICTOR
 #include <opencv2/core.hpp>
