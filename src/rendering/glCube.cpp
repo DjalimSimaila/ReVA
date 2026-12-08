@@ -1136,8 +1136,11 @@ bool glPollMirrorFrame(MirrorFrame& out) {
 
 static void renderMirror(int winW, int winH) {
   const double now = glfwGetTime();
-  if (now - mirrorLast < MIRROR_PERIOD) return;
-  mirrorLast = now;
+  // Cadence fixe indépendante de l'écran : on avance d'une période (pas "= now", qui
+  // arrondirait l'intervalle au multiple supérieur de la frame écran), avec 2 ms de
+  // tolérance pour la gigue, et on se recale si on a trop de retard.
+  if (now - mirrorLast < MIRROR_PERIOD - 0.002) return;
+  mirrorLast = (now - mirrorLast > 2 * MIRROR_PERIOD) ? now : mirrorLast + MIRROR_PERIOD;
 
   const float regionW = sheetW_ * MIRROR_SPAN, regionH = sheetH_ * MIRROR_SPAN;
   const int w = std::max(16, (int)std::lround(regionW * MIRROR_PX_PER_MM));
