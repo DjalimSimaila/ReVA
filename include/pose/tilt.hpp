@@ -1,3 +1,7 @@
+/**
+ * @file tilt.hpp
+ * @brief Mesure de l'inclinaison de la feuille et détection des directions (taps).
+ */
 #ifndef TILT_HPP
 #define TILT_HPP
 
@@ -6,8 +10,8 @@
 
 namespace reva {
 
-  // Filtre One Euro : lisse beaucoup à l'arrêt, peu en mouvement (faible latence).
-  // Dépend du temps réel, donc indépendant du framerate.
+  /// Filtre One Euro : lisse beaucoup à l'arrêt, peu en mouvement (faible latence).
+  /// Dépend du temps réel, donc indépendant du framerate.
   class OneEuroFilter {
     public:
       OneEuroFilter(double minCutoffHz = 2.0, double beta = 0.08, double dCutoffHz = 3.0)
@@ -21,61 +25,61 @@ namespace reva {
       double x_ = 0.0, dx_ = 0.0;
   };
 
-  // Appui ou relâchement d'inclinaison, daté sur l'horloge de capture (secondes).
+  /// Appui ou relâchement d'inclinaison, daté sur l'horloge de capture (secondes).
   struct TapEvent {
-    int dir;      // 0 = up, 1 = down, 2 = left, 3 = right
+    int dir;      ///< 0 = up, 1 = down, 2 = left, 3 = right
     double time;
-    bool press = true;  // false : relâchement
+    bool press = true;  ///< false : relâchement
   };
 
-  // Inclinaison de la feuille par rapport à une position NEUTRE, mesurée au début en
-  // tenant la feuille immobile. "Pencher" = repousser un bord : il s'éloigne de la caméra.
+  /// Inclinaison de la feuille par rapport à une position NEUTRE, mesurée au début en
+  /// tenant la feuille immobile. "Pencher" = repousser un bord : il s'éloigne de la caméra.
   class TiltDetector {
     public:
       struct Params {
-        double enterDeg = 10.0;      // seuil d'activation
-        double exitDeg = 6.0;        // seuil de relâchement (hystérésis)
-        double dominance = 1.5;      // l'axe actif doit dominer l'autre
-        double calibSec = 0.8;       // durée d'immobilité pour mesurer le neutre
-        double calibSpreadDeg = 8.0; // au-delà, la feuille a bougé : on recommence
-        double lostSec = 0.3;        // sans détection : on relâche la direction
+        double enterDeg = 10.0;      ///< seuil d'activation
+        double exitDeg = 6.0;        ///< seuil de relâchement (hystérésis)
+        double dominance = 1.5;      ///< l'axe actif doit dominer l'autre
+        double calibSec = 0.8;       ///< durée d'immobilité pour mesurer le neutre
+        double calibSpreadDeg = 8.0; ///< au-delà, la feuille a bougé : on recommence
+        double lostSec = 0.3;        ///< sans détection : on relâche la direction
       };
 
       TiltDetector() = default;
       explicit TiltDetector(const Params& params) : p_(params) {}
 
-      // Nouvelle pose, à l'instant t (secondes, horloge de capture).
+      /// Nouvelle pose, à l'instant t (secondes, horloge de capture).
       void update(const cv::Mat& rvec, double t);
-      // Frame sans pose exploitable.
+      /// Frame sans pose exploitable.
       void lost(double t);
 
-      // Oublie le neutre : la prochaine feuille immobile en définit un nouveau.
+      /// Oublie le neutre : la prochaine feuille immobile en définit un nouveau.
       void recalibrate();
       bool calibrated() const { return calibrated_; }
       double calibrationProgress() const;
 
-      // Angles signés en degrés, relatifs au neutre.
+      /// Angles signés en degrés, relatifs au neutre.
       double angleRight() const { return tiltRight_; }
       double angleUp() const { return tiltUp_; }
-      // Orientation continue : 0° = vers le haut, 90° = vers la droite (horaire positif).
+      /// Orientation continue : 0° = vers le haut, 90° = vers la droite (horaire positif).
       double angleDeg() const;
       double magnitude() const;
 
-      // Une seule direction active à la fois (-1 : aucune).
+      /// Une seule direction active à la fois (-1 : aucune).
       int activeDir() const { return activeDir_; }
       bool active(int dir) const { return dir >= 0 && dir == activeDir_; }
 
-      // Récupère et vide les appuis / relâchements en attente.
+      /// Récupère et vide les appuis / relâchements en attente.
       std::vector<TapEvent> takeTaps();
 
-      // Inverse un axe si la sensation est contraire au geste réel.
+      /// Inverse un axe si la sensation est contraire au geste réel.
       void flipX() { signX_ = -signX_; }
       void flipY() { signY_ = -signY_; }
 
     private:
       void calibrate(const cv::Vec3d& normal, double t);
       void updateActive(double t, double prevRight, double prevUp, double prevT);
-      void release(double t);  // relâche la direction active, s'il y en a une
+      void release(double t);  ///< relâche la direction active, s'il y en a une
       static double component(int dir, double right, double up);
 
       Params p_;
@@ -85,7 +89,7 @@ namespace reva {
       bool calibrating_ = false;
       double calibStart_ = 0.0, calibLast_ = 0.0;
       cv::Vec3d calibSum_ = cv::Vec3d(0, 0, 0);
-      cv::Vec3d axisRight_, axisUp_;  // base du neutre, en repère caméra
+      cv::Vec3d axisRight_, axisUp_;  ///< base du neutre, en repère caméra
 
       OneEuroFilter filterRight_, filterUp_;
       bool hasLast_ = false;

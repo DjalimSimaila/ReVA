@@ -1,11 +1,14 @@
 #include "vision/vision.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <iostream>
+#include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 #include "cv_compat.hpp"  // OpenCV 5 : contourArea, convexHull... sont dans geometry
 
+#include "errors.hpp"
 #include "vision/utils.hpp"
 
 namespace reva {
@@ -25,8 +28,32 @@ namespace reva {
 
   }
 
+  bool VisionProcessor::isCameraSource(const std::string& source) {
+    return cameraIndex(source) >= 0;
+  }
+
+  bool VisionProcessor::isImageSource(const std::string& source) {
+    const size_t dot = source.find_last_of('.');
+    if (dot == std::string::npos || source.find("://") != std::string::npos) return false;
+    std::string ext = source.substr(dot + 1);
+    for (char& c : ext) c = (char)std::tolower((unsigned char)c);
+    static const char* exts[] = {"jpg", "jpeg", "png", "bmp", "tif", "tiff", "webp", "ppm", "pgm"};
+    for (const char* e : exts)
+      if (ext == e) return true;
+    return false;
+  }
+
   VisionProcessor::VisionProcessor(const std::string& source, const std::string& camPath,
                                    bool mirrored) : mirrored_(mirrored) {
+    if (isImageSource(source)) {
+      // Image fixe : lue une fois, puis renvoyée à chaque getFrame() comme une vidéo
+      // immobile (le suivi, les filtres et le rendu fonctionnent sans changement).
+      this->still_ = cv::imread(source, cv::IMREAD_COLOR);
+      if (this->still_.empty()) throw SourceError("Impossible de lire l'image : " + source);
+      this->live_ = false;
+      loadCameraCalibration(camPath);
+      return;
+    }
     const int index = cameraIndex(source);
     const bool http = source.rfind("http://", 0) == 0;
     const bool url = http || source.find("://") != std::string::npos;
@@ -47,10 +74,8 @@ namespace reva {
       } else {
         this->cap.open(source);
       }
-      if (!this->cap.isOpened()) {
-        std::cerr << "Impossible d'ouvrir la source video : " << source << std::endl;
-        exit(1);
-      }
+      if (!this->cap.isOpened())
+        throw SourceError("Impossible d'ouvrir la source video : " + source);
     }
     loadCameraCalibration(camPath);
   }
@@ -73,21 +98,22 @@ namespace reva {
   }
 
   void VisionProcessor::loadCameraCalibration(const std::string& camPath){
-    this->fps = this->stream_ ? 0.0 : this->cap.get(cv::CAP_PROP_FPS);
-
     cv::Mat frame;
     long id;
-    const bool ok = this->stream_ ? this->stream_->read(frame, id) : this->cap.read(frame);
-    if (!ok || frame.empty()) {
-      std::cerr << "La source video ne fournit aucune image." << std::endl;
-      exit(1);
+    bool ok;
+    if (!this->still_.empty()) {
+      this->fps = config::FILE_DEFAULT_FPS;
+      frame = this->still_;
+      ok = true;
+    } else {
+      this->fps = this->stream_ ? 0.0 : this->cap.get(cv::CAP_PROP_FPS);
+      ok = this->stream_ ? this->stream_->read(frame, id) : this->cap.read(frame);
     }
+    if (!ok || frame.empty()) throw SourceError("La source video ne fournit aucune image.");
     // Taille des images APRÈS réduction : c'est elle que K doit décrire.
     this->frameSize = prepare(frame).size();
-    if (!loadCameraParams(camPath, this->cam, this->frameSize, this->mirrored_)){
-      std::cerr << "Impossible de charger les parametres de la camera :" << camPath << std::endl;
-      exit(1);
-    }
+    if (!loadCameraParams(camPath, this->cam, this->frameSize, this->mirrored_))
+      throw CalibrationError("Impossible de charger les parametres de la camera : " + camPath);
     std::cout << "Source " << frame.size() << " -> travail " << this->frameSize
               << " @ " << this->fps << " fps\nK =\n" << this->cam.K
               << "\ndist = " << this->cam.dist << std::endl;
@@ -95,6 +121,11 @@ namespace reva {
 
   cv::Mat VisionProcessor::getFrame(long* frameId){
     cv::Mat frame;
+    if (!this->still_.empty()) {
+      if (frameId) *frameId = this->frameCounter_;
+      this->frameCounter_++;
+      return prepare(this->still_).clone();  // copie : l'appelant peut la modifier
+    }
     if (this->stream_) {
       long id = -1;
       if (!this->stream_->read(frame, id) || frame.empty()) return cv::Mat();
@@ -134,6 +165,13 @@ namespace reva {
     for (double eps = 0.02; eps <= 0.06 && quad.size() != 4; eps += 0.01)
       cv::approxPolyDP(hull, quad, eps * peri, true);
     return quad;
+  }
+
+  long VisionProcessor::frameCount() const {
+    if (!this->still_.empty()) return 1;
+    if (this->live_ || this->stream_) return 0;
+    const double n = this->cap.get(cv::CAP_PROP_FRAME_COUNT);
+    return n > 0 ? (long)n : 0;
   }
 
   const CameraParams& VisionProcessor::getCameraParams() const {

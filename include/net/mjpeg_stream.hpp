@@ -1,3 +1,7 @@
+/**
+ * @file mjpeg_stream.hpp
+ * @brief Lecteur de flux MJPEG HTTP numéroté (caméra du Quest).
+ */
 #ifndef REVA_MJPEG_STREAM_HPP
 #define REVA_MJPEG_STREAM_HPP
 
@@ -12,11 +16,11 @@
 
 namespace reva {
 
-  // Lecteur du flux caméra de l'app Quest (multipart/x-mixed-replace).
-  // Contrairement à cv::VideoCapture, il lit l'en-tête X-Frame-Id de chaque image :
-  // le casque en a besoin pour savoir où il était au moment de la prise de vue.
-  // Un thread lit le réseau en continu et ne garde que la dernière image :
-  // si le traitement est plus lent que la caméra, la latence ne s'accumule pas.
+  /// Lecteur du flux caméra de l'app Quest (multipart/x-mixed-replace).
+  /// Contrairement à cv::VideoCapture, il lit l'en-tête X-Frame-Id de chaque image :
+  /// le casque en a besoin pour savoir où il était au moment de la prise de vue.
+  /// Un thread lit le réseau en continu et ne garde que la dernière image :
+  /// si le traitement est plus lent que la caméra, la latence ne s'accumule pas.
   class MjpegStream {
     public:
       MjpegStream() = default;
@@ -25,10 +29,10 @@ namespace reva {
       MjpegStream& operator=(const MjpegStream&) = delete;
 
       bool open(const std::string& url);
-      // Attend une nouvelle image (timeout en ms). frameId = -1 si le flux n'en fournit pas.
+      /// Attend une nouvelle image (timeout en ms). frameId = -1 si le flux n'en fournit pas.
       bool read(cv::Mat& frame, long& frameId, int timeoutMs = 3000);
 
-      // GET HTTP simple (pour récupérer /calib.yaml)
+      /// GET HTTP simple (pour récupérer /calib.yaml)
       static bool httpGet(const std::string& url, std::string& body);
 
     private:

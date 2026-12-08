@@ -1,3 +1,10 @@
+/**
+ * @file main.cpp
+ * @brief Point d'entrée : boucle principale (commandes, suivi, jeu, son, casque, rendu).
+ *
+ * Usage : voir printUsage() ou le README. Les erreurs fatales sont des reva::Error
+ * attrapées dans main(), qui renvoie le code de sortie propre à chaque type.
+ */
 #include <algorithm>
 #include <cstdlib>
 #include <array>
@@ -16,6 +23,8 @@
 #include <opencv2/imgproc.hpp>
 
 #include "audio/audio.hpp"
+#include "config.hpp"
+#include "errors.hpp"
 #include "game/game.hpp"
 #include "game/mapLoader.hpp"
 #include "game/session.hpp"
@@ -34,10 +43,13 @@ void showDebug(const reva::TrackResult& r, const CameraParams& cam) {
     cv::drawContours(img, std::vector<reva::Contours>{r.quad}, -1, {0, 255, 255});
   if (r.found) drawCube(img, cam, r.rvec, r.tvec, 100.f);
   for (size_t i = 0; i < r.corners.size(); ++i) {
-    cv::circle(img, r.predicted[i], 2, {0, 255, 0}, -1);  // position prédite (Kalman)
-    cv::circle(img, r.corners[i], 2, {0, 0, 255}, -1);
+    // Même code couleur que la scène AR OpenGL (config::CORNER_RGB, ici en BGR).
+    const float* c = reva::config::CORNER_RGB[i % 4];
+    const cv::Scalar color(255 * c[2], 255 * c[1], 255 * c[0]);
+    cv::circle(img, r.predicted[i], 2, {255, 255, 255}, -1);  // position prédite (Kalman)
+    cv::circle(img, r.corners[i], 6, color, 2, cv::LINE_AA);
     cv::putText(img, std::to_string(i), r.corners[i] + cv::Point2f(8, -8),
-        cv::FONT_HERSHEY_SIMPLEX, 0.6, {0, 0, 255}, 2);
+        cv::FONT_HERSHEY_SIMPLEX, 0.6, color, 2);
   }
   cv::circle(img, r.seed, 6, {255, 255, 0}, -1);
   if (r.found)
@@ -88,38 +100,60 @@ std::vector<std::string> hudFor(const reva::GameSession& s, const reva::RhythmGa
 
 }
 
-// Usage : ./CoursOpenCv [source] [camera.yaml] [map.json] [latence_ms] [--casque ip[:port]]
-//   source      : "0", /dev/videoN, fichier vidéo ou URL (caméra du Quest :
-//                 http://127.0.0.1:8080/ avec adb forward, ou http://<ip-quest>:8080/)
-//   camera.yaml : calibration, ou "auto" pour la demander à l'app Quest (<url>/calib.yaml)
-//   --casque    : app Quest à qui envoyer la pose de la feuille (port 8081 par défaut).
-//                 Le son passe alors dans le casque ; --son-pc le garde aussi sur le PC.
-int main(int argc, char* argv[]) {
+void printUsage() {
+  std::cout <<
+      "Usage : CoursOpenCv [source] [camera.yaml] [map.json] [latence_ms] [options]\n"
+      "  source      : camera (0, /dev/video9), image (input.jpg), video (input.mp4) ou URL\n"
+      "  camera.yaml : calibration, ou 'auto' (camera du Quest)\n"
+      "Options :\n"
+      "  --enregistrer f.avi  enregistre la fenetre OpenGL des le lancement (touche E)\n"
+      "  --ra / --sans-ra     force la scene AR de demonstration (cube, axes, coins ; touche C)\n"
+      "  --miroir / --sans-miroir  force la vue miroir (par defaut : cameras locales seulement)\n"
+      "  --casque ip[:port]   envoie la pose et l'image du jeu a l'app Quest\n"
+      "  --son-pc             garde le son sur le PC avec --casque\n"
+      "  -h, --help           cette aide\n";
+}
+
+/**
+ * Programme principal. Lève une reva::Error (SourceError, CalibrationError, MapError,
+ * GraphicsError) en cas d'erreur fatale ; main() la transforme en message + code de sortie.
+ */
+int run(int argc, char* argv[]) {
   std::vector<std::string> args;
-  std::string headsetAddr;
+  std::string headsetAddr, recordPath;
   bool keepPcSound = false;
+  int forceAr = -1, forceMirror = -1;  // -1 : automatique
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     if (a == "--casque" && i + 1 < argc) headsetAddr = argv[++i];
     else if (a == "--son-pc") keepPcSound = true;
+    else if (a == "--enregistrer" && i + 1 < argc) recordPath = argv[++i];
+    else if (a == "--ra") forceAr = 1;
+    else if (a == "--sans-ra") forceAr = 0;
+    else if (a == "--miroir") forceMirror = 1;
+    else if (a == "--sans-miroir") forceMirror = 0;
+    else if (a == "-h" || a == "--help") { printUsage(); return 0; }
+    else if (a.size() > 2 && a.compare(0, 2, "--") == 0) {
+      printUsage();
+      throw reva::Error("Option inconnue : " + a);
+    }
     else args.push_back(a);
   }
+  namespace cfg = reva::config;
   auto arg = [&](size_t i, const char* def) { return i < args.size() ? args[i] : std::string(def); };
-  const std::string source = arg(0, "0");
-  std::string camPath = arg(1, "../input_camera.yaml");
-  const std::string mapPath = arg(2, "../assets/maps/digital-screen/map.json");
+  const std::string source = arg(0, cfg::DEFAULT_SOURCE);
+  std::string camPath = arg(1, cfg::DEFAULT_CAMERA_YAML);
+  const std::string mapPath = arg(2, cfg::DEFAULT_MAP);
   // Retard caméra + filtre, soustrait à l'instant des taps d'inclinaison.
-  double latency = std::atof(arg(3, "60").c_str()) / 1000.0;
+  double latency = std::atof(arg(3, cfg::DEFAULT_LATENCY_MS).c_str()) / 1000.0;
 
   if (camPath == "auto") {
     // L'app Quest connaît les paramètres exacts de sa caméra : on les récupère.
     const bool http = source.rfind("http://", 0) == 0;
     const std::string base = http ? source.substr(0, source.find('/', 7)) : source;
     std::string yaml;
-    if (!http || !reva::MjpegStream::httpGet(base + "/calib.yaml", yaml)) {
-      std::cerr << "Calibration auto impossible : " << base << "/calib.yaml" << std::endl;
-      return 1;
-    }
+    if (!http || !reva::MjpegStream::httpGet(base + "/calib.yaml", yaml))
+      throw reva::CalibrationError("Calibration auto impossible : " + base + "/calib.yaml");
     camPath = "../quest_camera.yaml";
     std::ofstream(camPath) << yaml;
     std::cout << "Calibration du casque enregistree dans " << camPath << std::endl;
@@ -129,23 +163,33 @@ int main(int argc, char* argv[]) {
   if (!headsetAddr.empty()) headset = std::make_unique<reva::HeadsetLink>(headsetAddr);
 
   reva::Beatmap beatmap;
-  if (!reva::loadMap(mapPath, beatmap) || beatmap.notes.empty()) {
-    std::cerr << "Impossible de charger " << mapPath << std::endl;
-    return 1;
-  }
+  if (!reva::loadMap(mapPath, beatmap) || beatmap.notes.empty())
+    throw reva::MapError("Impossible de charger la map " + mapPath);
 
-  // Caméra du casque (vue à la première personne) : pas de miroir, et la pose envoyée
-  // au casque doit être celle de la vraie caméra.
+  // Vue miroir : seulement pour une caméra locale face au joueur. Une image ou une vidéo
+  // s'affiche telle quelle. Caméra du casque (vue à la première personne) : pas de miroir,
+  // et la pose envoyée au casque doit être celle de la vraie caméra.
   const bool firstPerson = headset || arg(1, "") == "auto";
-  reva::VisionProcessor vision(source, camPath, !firstPerson);
+  const bool mirrored = forceMirror >= 0
+      ? forceMirror == 1
+      : !firstPerson && reva::VisionProcessor::isCameraSource(source);
+  reva::VisionProcessor vision(source, camPath, mirrored);
   const CameraParams& cam = vision.getCameraParams();
-  if (!glCubeInit(cam, vision.getFrameSize())) return 1;
+  if (!glCubeInit(cam, vision.getFrameSize()))
+    throw reva::GraphicsError("Impossible d'initialiser OpenGL (GLFW/GLEW).");
   glSetMirror(headset != nullptr);
   if (!glRhythmInit()) {
-    std::cerr << "Impossible de charger les textures du jeu (../assets)." << std::endl;
     glCubeClose();
-    return 1;
+    throw reva::GraphicsError("Impossible de charger les textures du jeu (../assets).");
   }
+  // Scène AR de démonstration : active par défaut sur une image ou une vidéo (validation
+  // sur les données du sujet), désactivée en jeu devant une caméra.
+  glCubeSetArScene(forceAr >= 0 ? forceAr == 1 : !vision.isLive());
+  // Le plan de référence du tilt (touche T) masquerait la scène AR : on le cache.
+  if (glCubeArSceneEnabled() && glCubeTiltPlaneEnabled()) glCubeToggleTiltPlane();
+  if (vision.isStill()) std::cout << "Source : image fixe " << source << std::endl;
+  if (!recordPath.empty() && !glStartRecording(recordPath))
+    throw reva::Error("Impossible de creer la video " + recordPath);
 
   reva::RhythmGame game(beatmap.notes, beatmap.approach);
   reva::GameSession session(game);
@@ -198,6 +242,21 @@ int main(int argc, char* argv[]) {
     if (glPollKey(GLFW_KEY_V)) {
       wideView = !wideView;
       std::cout << "Notes : " << (wideView ? "depuis les bords de la vue" : "depuis le bord de la feuille") << std::endl;
+    }
+    if (glPollKey(GLFW_KEY_C)) {
+      glCubeToggleArScene();
+      std::cout << "Scene AR (cube, axes, coins) : "
+                << (glCubeArSceneEnabled() ? "affichee" : "masquee") << std::endl;
+    }
+    if (glPollKey(GLFW_KEY_E)) {
+      if (glIsRecording()) {
+        glStopRecording();
+      } else {
+        static int index = 0;
+        char name[64];
+        std::snprintf(name, sizeof(name), "enregistrement_%03d.avi", index++);
+        glStartRecording(name);
+      }
     }
     if (glPollKey(GLFW_KEY_D)) {
       debug = !debug;
@@ -303,4 +362,16 @@ int main(int argc, char* argv[]) {
 
   glCubeClose();
   return 0;
+}
+
+int main(int argc, char* argv[]) {
+  try {
+    return run(argc, argv);
+  } catch (const reva::Error& e) {
+    std::cerr << "Erreur : " << e.what() << std::endl;
+    return e.exitCode();
+  } catch (const std::exception& e) {
+    std::cerr << "Erreur inattendue : " << e.what() << std::endl;
+    return 1;
+  }
 }

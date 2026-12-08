@@ -351,7 +351,29 @@ static void testPositionMode() {
     CHECK(g.count(reva::Perfect) == 2 && s.phase() == S::Finished); }
 }
 
+// Calibration sans image_width/image_height (YAML du sujet, 1280x720) appliquée à des
+// images de travail réduites : K doit suivre la réduction.
+static void testCalibrationScale() {
+  const char* path = "reva_test_camera.yaml";
+  {
+    cv::FileStorage fs(path, cv::FileStorage::WRITE);
+    fs << "camera_matrix" << (cv::Mat_<double>(3, 3) << 884, 0, 640, 0, 884, 360, 0, 0, 1);
+    fs << "distortion_coefficients" << cv::Mat::zeros(1, 5, CV_64F);
+  }
+  CameraParams cam;
+  CHECK(loadCameraParams(path, cam, cv::Size(640, 360), false));
+  CHECK(std::fabs(cam.K.at<double>(0, 0) - 442.0) < 1e-6);
+  CHECK(std::fabs(cam.K.at<double>(0, 2) - 320.0) < 1e-6);
+  CHECK(std::fabs(cam.K.at<double>(1, 2) - 180.0) < 1e-6);
+  // Vue miroir : cx' = W - cx (ici inchangé, le point principal est centré).
+  CHECK(loadCameraParams(path, cam, cv::Size(640, 360), true));
+  CHECK(std::fabs(cam.K.at<double>(0, 2) - 320.0) < 1e-6);
+  std::remove(path);
+  CHECK(!loadCameraParams("fichier_absent.yaml", cam, cv::Size(640, 360), false));
+}
+
 int main() {
+  testCalibrationScale();
   testLanes();
   testPositionMode();
   testTilt();

@@ -1,23 +1,69 @@
+# ReVA : réalité augmentée sur une feuille A4
+
+ReVA détecte une feuille A4 blanche dans une image, une vidéo ou un flux caméra, estime sa pose 3D (OpenCV, `solvePnP`) et superpose une scène OpenGL alignée sur la feuille :
+
+- une **scène AR de démonstration** : cube éclairé, axes du repère et cercles aux coins (touche `C`) ;
+- un **jeu de rythme** dont l'entrée est l'**inclinaison de la feuille** : pencher la feuille vers la flèche qui arrive ;
+- en option, l'affichage dans un **casque Meta Quest 3S** (voir [quest/README.md](quest/README.md)).
+
+Documentation :
+
+| Document | Contenu |
+|---|---|
+| Ce README | installation, utilisation, journal de développement, architecture |
+| [docs/tests.md](docs/tests.md) | protocole de test sur données réelles et résultats mesurés |
+| Doxygen (`doxygen Doxyfile`) | référence du code : classes, fonctions, paramètres (`build/doc/html/index.html`) |
+
 # Installation
 
+Dépendances : CMake ≥ 3.10, compilateur C++17, OpenCV (4 ou 5), GLFW 3, GLEW, GLM, nlohmann_json. Optionnel : Doxygen (documentation).
+
+**Linux / Nix** : `nix-shell` (ou `nix develop`) fournit tout l'environnement.
+
+**Windows (MSYS2 UCRT64)** :
+
 ```bash
-# Créer le dossier de build
-mkdir build && cd build
-
-# Configurer avec CMake
-cmake ..
-
-# Compiler
-make
+pacman -S mingw-w64-ucrt-x86_64-{toolchain,cmake,ninja,opencv,glfw,glew,glm,nlohmann-json,doxygen}
 ```
+
+Compilation (toutes plateformes) :
+
+```bash
+mkdir build && cd build
+cmake ..            # ajouter -G Ninja sous MSYS2
+cmake --build .     # CoursOpenCv (application), reva_tests, reva_bench
+```
+
+Les programmes se lancent depuis `build/` : les chemins par défaut (`../assets`, `../input_camera.yaml`) sont relatifs à ce dossier.
 
 # Utilisation
 
 ```bash
-./CoursOpenCv [source] [camera.yaml] [map.json] [latence_ms] [--casque ip[:port]] [--son-pc]
+./CoursOpenCv [source] [camera.yaml] [map.json] [latence_ms] [options]
 ```
 
-`source` : numéro de caméra (`0`), périphérique (`/dev/video9` pour DroidCam), fichier vidéo ou URL (caméra du Quest `http://127.0.0.1:8080/`, flux DroidCam...). `camera.yaml` peut valoir `auto` pour récupérer la calibration du casque ; `--casque` envoie la pose de la feuille à l'app Quest (voir [quest/README.md](quest/README.md)). Par défaut : `0`, `../input_camera.yaml`, `../assets/maps/digital-screen/map.json`, 60 ms.
+`source` : numéro de caméra (`0`), périphérique (`/dev/video9` pour DroidCam), **image fixe** (`.jpg`, `.png`, `.bmp`...), fichier vidéo ou URL (caméra du Quest `http://127.0.0.1:8080/`, flux DroidCam...). `camera.yaml` peut valoir `auto` pour récupérer la calibration du casque. Par défaut : `0`, `../input_camera.yaml`, `../assets/maps/digital-screen/map.json`, 60 ms.
+
+| Option | Effet |
+|---|---|
+| `--enregistrer f.avi` | enregistre la fenêtre OpenGL dès le lancement (`.avi` : MJPG, `.mp4` : mp4v) |
+| `--ra` / `--sans-ra` | force l'affichage de la scène AR (par défaut : affichée pour une image ou une vidéo, masquée pour une caméra) |
+| `--miroir` / `--sans-miroir` | force la vue miroir (par défaut : caméras locales seulement) |
+| `--casque ip[:port]` | envoie la pose et l'image du jeu à l'app Quest (voir [quest/README.md](quest/README.md)) |
+| `--son-pc` | garde le son sur le PC avec `--casque` |
+| `-h`, `--help` | aide |
+
+Exemples, avec les données du sujet ([input.jpg](https://mavromatis.org/ravm/input.jpg), [input.mp4](https://mavromatis.org/ravm/input.mp4), [input_camera.yaml](https://mavromatis.org/ravm/input_camera.yaml)) placées dans `data/` :
+
+```bash
+./CoursOpenCv ../data/input.jpg ../data/input_camera.yaml          # image fixe
+./CoursOpenCv ../data/input.mp4 ../data/input_camera.yaml          # vidéo (rejouée en boucle)
+./CoursOpenCv 0 ../input_camera.yaml --enregistrer partie.avi      # webcam, partie enregistrée
+```
+
+Une image fixe est traitée comme une vidéo immobile : la chaîne complète (détection, filtres, pose, rendu, jeu) tourne sur la même image à 30 images/s.
+
+En cas d'erreur fatale, le programme affiche un message et sort avec un code propre au type d'erreur (exceptions `reva::Error`, voir `include/errors.hpp`) : 2 source illisible, 3 calibration, 4 map, 5 OpenGL, 1 autre.
 
 | Touche | Action |
 |---|---|
@@ -30,14 +76,36 @@ make
 | `PageUp` / `PageDown` | latence compensée ±5 ms |
 | `Début` / `Fin` (ou `+` / `-` du pavé) | notes visibles plus tôt / plus tard (approche ±0,25 s, 2,5 s par défaut) |
 | `V` | notes depuis les bords de l'image / depuis le bord de la feuille |
+| `C` | scène AR : cube éclairé, axes X/Y/Z, cercles colorés aux coins |
+| `E` | démarrer / arrêter l'enregistrement vidéo (`enregistrement_NNN.avi`, point rouge clignotant pendant l'enregistrement) |
 | `F12` | capture de la fenêtre (`capture_NNN.png`) |
-| `P` / `T` | passthrough / plan de référence du tilt |
+| `P` / `T` | passthrough (fond caméra) / plan de référence du tilt |
 | `D` | fenêtres de debug OpenCV |
 | flèches | taps clavier (debug) |
 
-Tests (ni caméra ni fenêtre) : `./reva_tests`.
+Code couleur des coins, identique dans la scène AR, la fenêtre de debug et `reva_bench` : **0 rouge** (haut-gauche), **1 vert** (haut-droit), **2 bleu** (bas-droit), **3 jaune** (bas-gauche). Axes : X rouge, Y vert, Z bleu.
 
-**Vue miroir** : la caméra est face au joueur (axe optique horizontal) et l'image est renvoyée comme dans un miroir : le côté droit du joueur apparaît à droite de l'écran. Le flip est appliqué à la source (`VisionProcessor::getFrame`), et les intrinsèques sont adaptées automatiquement dans `loadCameraParams` : `cx' = W - cx` et `p2' = -p2` (distorsion radiale `k1,k2,k3` et `p1` inchangés). Détection, pose, tilt, fond OpenGL et fenêtres de debug travaillent donc sur la même vue miroir. Le tilt est mesuré par rapport à l'axe optique de la caméra (pas la gravité) : si la webcam est inclinée, les directions tournent avec elle. Si un axe paraît inversé selon le geste réel : touches `X` / `Y`.
+## Tests
+
+```bash
+./reva_tests                                                  # tests unitaires (ni caméra ni fenêtre)
+./reva_bench ../data/input.jpg ../data/input_camera.yaml --sortie resultat.png
+./reva_bench ../data/input.mp4 ../data/input_camera.yaml --sortie resultat.avi
+./reva_bench 0 ../input_camera.yaml --afficher --images 600   # caméra en direct
+```
+
+`reva_bench` fait tourner la chaîne de suivi seule et affiche le taux de détection, la part de poses fiables (reprojection < 5 px), les pertes de suivi, l'erreur de reprojection (moyenne, médiane, max), le temps de traitement et la stabilité de la pose. Protocole complet et résultats : [docs/tests.md](docs/tests.md).
+
+## Documentation du code
+
+```bash
+doxygen Doxyfile                 # depuis la racine du dépôt
+cmake --build build --target doc # ou via CMake (si Doxygen est trouvé)
+```
+
+Ouvrir ensuite `build/doc/html/index.html`. Les paramètres réglables sont regroupés dans `include/config.hpp` (namespace `reva::config`).
+
+**Vue miroir** : par défaut seulement pour une caméra locale (`0`, `/dev/videoN`) ; une image ou une vidéo s'affiche telle quelle (`--miroir` / `--sans-miroir` pour forcer). La caméra est face au joueur (axe optique horizontal) et l'image est renvoyée comme dans un miroir : le côté droit du joueur apparaît à droite de l'écran. Le flip est appliqué à la source (`VisionProcessor::getFrame`), et les intrinsèques sont adaptées automatiquement dans `loadCameraParams` : `cx' = W - cx` et `p2' = -p2` (distorsion radiale `k1,k2,k3` et `p1` inchangés). Détection, pose, tilt, fond OpenGL et fenêtres de debug travaillent donc sur la même vue miroir. Le tilt est mesuré par rapport à l'axe optique de la caméra (pas la gravité) : si la webcam est inclinée, les directions tournent avec elle. Si un axe paraît inversé selon le geste réel : touches `X` / `Y`.
 
 Map : `{"approach_s": 1.5, "bpm": 120, "audio": "morceau.ogg", "notes": [{"t": 500, "dir": 2}, ...]}` (t = ms, dir : 0=up 1=down 2=left 3=right). Note longue (hold) : ajouter `"end"` en ms. `audio` est optionnel et relatif à la map, `audio_offset_ms` (positif = la musique est avancée) compense un silence en début de fichier ; sans lui, un rythme est synthétisé au `bpm`. `tilt.json` espace les notes de 1 s (le temps de revenir au neutre), `demo.json` garde une note toutes les 0,5 s.
 
@@ -119,8 +187,13 @@ Le code est séparé en modules, avec la même arborescence dans `src/` et `incl
 | `game/session.*` | `GameClock` (pause, décompte) et `GameSession` (déroulement) |
 | `audio/audio.*` | musique, métronome et sons (miniaudio) |
 | `game/mapLoader.*` | maps JSON + générateur `genMap` |
-| `rendering/renderer.hpp` | API OpenGL : fenêtre, passthrough, sprites, commandes clavier |
-| `rendering/glCube.cpp` | rendu OpenGL : passthrough, feuille 3D et sprites du jeu |
+| `rendering/renderer.hpp` | API OpenGL : fenêtre, passthrough, scène AR, sprites, enregistrement, commandes clavier |
+| `rendering/glCube.cpp` | rendu OpenGL : passthrough, feuille 3D, scène AR (Blinn-Phong) et sprites du jeu |
+| `net/*` | sockets, flux MJPEG du Quest, liaison casque (`HeadsetLink`) |
+| `config.hpp` | namespace `reva::config` : paramètres réglables (A4, vision, suivi, scène AR, enregistrement, valeurs par défaut) |
+| `errors.hpp` | exceptions typées `reva::Error` → `SourceError`, `CalibrationError`, `MapError`, `GraphicsError` |
+| `tools/bench.cpp` | `reva_bench` : validation du suivi sur image, vidéo ou caméra, sans fenêtre |
+| `tests/tests.cpp` | `reva_tests` : tests unitaires (tilt, pose, calibration, partie, holds) |
 
 ## 10. Passthrough vidéo
 
@@ -156,7 +229,7 @@ Après `estimatePose`, la pose est lissée (`PoseSmoother::smooth`) : EMA sur la
 
 Le PnP utilise `cv::SOLVEPNP_IPPE` via `cv::solvePnPGeneric` : c’est un solveur de cible **plane quelconque** (l’A4 297×210 n’est pas un carré). IPPE renvoie jusqu’à deux solutions quasi-miroir ; on garde la plus faible erreur de reprojection. Si les deux sont indiscernables (feuille quasi face caméra), la pose lissée précédente départage : `angle(R, Rprev) + ||Δtvec||/300`. On compare l’angle entre rotations et pas les `rvec` : feuille face caméra la rotation vaut ~180°, où `rvec` saute de +π à −π.
 
-Les intrinsèques sont mises à l’échelle de l’image de travail via `image_width`/`image_height` du YAML. Chaque caméra (webcam, DroidCam) a besoin de sa propre calibration : `./calibrate dossier_images sortie.yaml` (RMS attendu < 1 px).
+Les intrinsèques sont mises à l’échelle de l’image de travail via `image_width`/`image_height` du YAML. Si ces champs manquent (cas du `input_camera.yaml` du sujet), la résolution de calibration est déduite du point principal (`2 cx × 2 cy`, soit 1280×720 pour le fichier du sujet). Chaque caméra (webcam, DroidCam) a besoin de sa propre calibration : `./calibrate dossier_images sortie.yaml` (RMS attendu < 1 px).
 
 ## 14. Quest 3S
 
@@ -168,12 +241,25 @@ L'app Unity `quest/ReVAQuest` envoie la caméra passthrough du casque en MJPEG n
 - Le **son** est joué par le casque : à la connexion, le PC lui envoie la musique de la map et les sons de frappe, puis son horloge (~20 fois par seconde) et un message par frappe ou raté. `HeadsetAudio.cs` cale la musique sur cette horloge (celle qui juge les notes), en compensant la latence de sortie du Quest ; réglage fin : `Extra Offset Ms` dans l'inspecteur. Le son du PC est alors coupé (`--son-pc` pour le garder). Une map sans fichier audio garde son métronome sur le PC.
 - Le repère de la feuille côté PC suit l'orientation choisie (paysage 297×210 ou portrait 210×297) : en portrait, l'axe X de la pose envoyée longe le petit côté, alors que `SheetPoseReceiver` suppose X le long du grand côté.
 
+## 15. Validation sur données réelles, scène AR, enregistrement et documentation
+
+- **Image fixe** : `VisionProcessor` reconnaît une image (`.jpg`, `.png`, `.bmp`, `.tif`, `.webp`...) à son extension, la lit avec `cv::imread` et la renvoie à chaque `getFrame()` comme une vidéo immobile à 30 images/s. Toute la chaîne (filtres temporels compris) tourne sans cas particulier.
+- **Calibration du sujet** : le `input_camera.yaml` fourni n'a pas `image_width`/`image_height`. K n'était alors pas mise à l'échelle alors que les images sont réduites à 640 px : la pose était fausse d'un facteur 2. La résolution de calibration est maintenant déduite du point principal (test `testCalibrationScale`).
+- **Scène AR** (touche `C`) : cube de 100 mm éclairé en Blinn-Phong (shader dédié, normales par face, lumière en repère caméra), contour des arêtes, axes X/Y/Z de 120 mm et cercles aux 4 coins avec un code couleur commun à toutes les vues.
+- **Enregistrement vidéo** (touche `E`, `--enregistrer`) : `glReadPixels` du back buffer, retournement vertical, conversion RGB → BGR, redimensionnement (côté max 1280 px, dimensions paires), puis `cv::VideoWriter` à 30 images/s. La vidéo suit le temps réel : une image est dupliquée si le rendu ralentit, sautée s'il dépasse 30 images/s.
+- **Exceptions typées** : les `exit(1)` de la vision sont remplacés par des exceptions `reva::Error` (`SourceError`, `CalibrationError`, `MapError`, `GraphicsError`) attrapées dans `main()`, qui affiche le message et renvoie un code de sortie par type.
+- **Namespace `reva::config`** : dimensions A4, résolution de travail, croissance de région, suivi, scène AR, enregistrement et valeurs par défaut de la ligne de commande sont regroupés dans `include/config.hpp`.
+- **Outil `reva_bench`** et **protocole de test** : voir [docs/tests.md](docs/tests.md).
+- **Doxygen** : `Doxyfile` à la racine, cible CMake `doc`, en-têtes commentés au format Doxygen (`///`, `///<`, `@file`).
+
+![Scène AR sur l'image du sujet](docs/ar_image_sujet.png)
+
 
 # Chantiers actuels
 
 - Calibrer la webcam et DroidCam séparément, puis régler la latence en conditions réelles.
 - Composer une vraie map sur un morceau.
 - Entrée tactile : taper les flèches en touchant la feuille (au lieu de l’inclinaison/clavier).
-- Afficher le jeu (notes, flèche) dans le casque, pas seulement la pose de la feuille.
+- Compléter le protocole de test ([docs/tests.md](docs/tests.md)) avec nos vidéos et la webcam (T5 à T7).
 
 
