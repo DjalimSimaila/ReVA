@@ -302,6 +302,9 @@ humaine (tilt) pour de l'apprentissage par imitation.
 La logique du jeu étant pure (`RhythmGame`), elle peut aussi être rejouée hors rendu pour un
 entraînement par simulation/RL à grande vitesse sur une seule machine.
 
+Le détail des étapes restantes (entraînement, inférence C++, mode 2 joueurs, performance) est
+dans [docs/ia-roadmap.md](docs/ia-roadmap.md).
+
 # Chantiers actuels
 
 - Calibrer la webcam et DroidCam séparément, puis régler la latence en conditions réelles.
