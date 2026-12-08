@@ -137,6 +137,7 @@ void printUsage() {
       "  --fps                affiche les FPS des le lancement (touche F)\n"
       "  --ra / --sans-ra     force la scene AR de demonstration (cube, axes, coins ; touche C)\n"
       "  --miroir / --sans-miroir  force la vue miroir (par defaut : cameras locales seulement)\n"
+      "  --vr                 mode VR : skybox en fond a la place de la camera (touche B)\n"
       "  --casque ip[:port]   envoie la pose et l'image du jeu a l'app Quest\n"
       "  --son-pc             garde le son sur le PC avec --casque\n"
       "  -h, --help           cette aide\n";
@@ -149,7 +150,7 @@ void printUsage() {
 int run(int argc, char* argv[]) {
   std::vector<std::string> args;
   std::string headsetAddr, recordPath;
-  bool keepPcSound = false, fpsAtStart = false;
+  bool keepPcSound = false, fpsAtStart = false, vrAtStart = false;
   int forceAr = -1, forceMirror = -1;  // -1 : automatique
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
@@ -157,6 +158,7 @@ int run(int argc, char* argv[]) {
     else if (a == "--son-pc") keepPcSound = true;
     else if (a == "--enregistrer" && i + 1 < argc) recordPath = argv[++i];
     else if (a == "--fps") fpsAtStart = true;
+    else if (a == "--vr") vrAtStart = true;
     else if (a == "--ra") forceAr = 1;
     else if (a == "--sans-ra") forceAr = 0;
     else if (a == "--miroir") forceMirror = 1;
@@ -216,6 +218,7 @@ int run(int argc, char* argv[]) {
   glCubeSetArScene(forceAr >= 0 ? forceAr == 1 : !vision.isLive());
   // Le plan de référence du tilt (touche T) masquerait la scène AR : on le cache.
   if (glCubeArSceneEnabled() && glCubeTiltPlaneEnabled()) glCubeToggleTiltPlane();
+  if (vrAtStart) glSetVrMode(true);
   if (vision.isStill()) std::cout << "Source : image fixe " << source << std::endl;
   if (!recordPath.empty() && !glStartRecording(recordPath))
     throw reva::Error("Impossible de creer la video " + recordPath);
@@ -278,6 +281,10 @@ int run(int argc, char* argv[]) {
       glCubeToggleArScene();
       std::cout << "Scene AR (cube, axes, coins) : "
                 << (glCubeArSceneEnabled() ? "affichee" : "masquee") << std::endl;
+    }
+    if (glPollKey(GLFW_KEY_B) && glSetVrMode(!glVrMode())) {
+      std::cout << "Mode VR : " << (glVrMode() ? "skybox" : "camera") << std::endl;
+      if (headset) headset->sendReliable(glVrMode() ? "V 1\n" : "V 0\n");
     }
     if (glPollKey(GLFW_KEY_E)) {
       if (glIsRecording()) {
@@ -356,8 +363,11 @@ int run(int argc, char* argv[]) {
     const bool strongHit = game.lastJudgement() <= reva::Great;
     if (hits > seenHits) audio.playHit(strongHit);
     if (game.count(reva::Miss) > seenMisses) audio.playMiss();
+    // À chaque connexion du casque : mode VR, puis musique et sons de frappe.
+    const bool headsetJoined = headset && headset->takeConnected();
+    if (headsetJoined) headset->sendReliable(glVrMode() ? "V 1\n" : "V 0\n");
     if (headsetMusic) {
-      if (headset->takeConnected()) {
+      if (headsetJoined) {
         char head[64];
         const std::string music = readFile(beatmap.audio);
         std::snprintf(head, sizeof(head), "A %zu %.4f\n", music.size(), audioOffset);

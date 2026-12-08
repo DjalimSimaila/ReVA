@@ -75,6 +75,48 @@ void main() {
 }
 )";
 
+// Mode VR (touche B) : skybox en fond à la place de l'image caméra. La texture est une
+// croix horizontale 4x3 (assets/skybox.png) : rangée du milieu = gauche, avant, droite,
+// arrière ; haut au-dessus de l'avant, bas en dessous. Chaque pixel de l'écran est
+// ramené à un rayon de la caméra (inverse de la projection tirée de K), puis à une face.
+const char* skyVertexSrc = R"(
+#version 330 core
+layout(location = 0) in vec2 aPos;
+out vec2 vNdc;
+void main() {
+  vNdc = aPos;
+  gl_Position = vec4(aPos, 0.0, 1.0);
+}
+)";
+
+const char* skyFragmentSrc = R"(
+#version 330 core
+in vec2 vNdc;
+uniform sampler2D uTexture;
+uniform mat4 uInvProj;   // clip -> repère caméra OpenCV (x droite, y bas, z devant)
+uniform float uInset;    // demi-texel d'une face : pas de fuite entre faces voisines
+out vec4 FragColor;
+void main() {
+  vec4 p = uInvProj * vec4(vNdc, 0.0, 1.0);
+  vec3 c = p.xyz / p.w;
+  vec3 d = vec3(c.x, -c.y, c.z);   // repère du ciel : x droite, y haut, z devant
+  vec3 a = abs(d);
+  vec2 uv, cell;                   // cell : colonne, rangée (depuis le bas) de la croix
+  if (a.x >= a.y && a.x >= a.z) {
+    if (d.x > 0.0) { uv = vec2(-d.z, d.y) / a.x; cell = vec2(2.0, 1.0); }  // droite
+    else           { uv = vec2( d.z, d.y) / a.x; cell = vec2(0.0, 1.0); }  // gauche
+  } else if (a.y >= a.z) {
+    if (d.y > 0.0) { uv = vec2(d.x, -d.z) / a.y; cell = vec2(1.0, 2.0); }  // haut
+    else           { uv = vec2(d.x,  d.z) / a.y; cell = vec2(1.0, 0.0); }  // bas
+  } else {
+    if (d.z > 0.0) { uv = vec2( d.x, d.y) / a.z; cell = vec2(1.0, 1.0); }  // avant
+    else           { uv = vec2(-d.x, d.y) / a.z; cell = vec2(3.0, 1.0); }  // arrière
+  }
+  uv = clamp(uv * 0.5 + 0.5, uInset, 1.0 - uInset);
+  FragColor = vec4(texture(uTexture, (cell + uv) / vec2(4.0, 3.0)).rgb, 1.0);
+}
+)";
+
 // Deux triangles formant un quad plein écran.
 const float BG_QUAD[] = {
     -1.f, -1.f,  1.f, -1.f,  1.f, 1.f,
@@ -131,6 +173,12 @@ int bgTexW = 0, bgTexH = 0;       // taille actuellement allouée pour la textur
 bool bgEnabled = true;            // passthrough actif par défaut
 bool bgDirty = false;             // un nouveau frame attend d'être uploadé
 cv::Mat bgPixels;                 // dernier frame en RGB, déjà retourné verticalement
+
+// Mode VR : skybox (croix 4x3) à la place du fond caméra.
+GLuint skyProgram = 0, skyTexture = 0;
+GLint skyTextureLoc = -1, skyInvProjLoc = -1, skyInsetLoc = -1;
+int skyFace = 0;                  // côté d'une face (px)
+bool vrMode = false;
 
 // --- Jeu de rythme (rendu par sprites texturés) ---
 struct SpriteTex {
@@ -419,7 +467,7 @@ void rhythmKeyCallback(GLFWwindow*, int key, int, int action, int) {
   if (action != GLFW_PRESS) return;
   pressedKeys.insert(key);
   if (key == GLFW_KEY_R) resetRequested = true;
-  if (key == GLFW_KEY_P) passthroughToggleRequested = true;
+  if (key == GLFW_KEY_P) passthroughToggleRequested = true;  // B (mode VR) : via glPollKey
   if (key == GLFW_KEY_SPACE) pauseToggleRequested = true;
   if (key == GLFW_KEY_T) tiltPlaneToggleRequested = true;
   if (key == GLFW_KEY_F12) captureRequested = true;
@@ -805,6 +853,49 @@ void closeArScene() {
 }
 
 // ---------------------------------------------------------------------------------------
+// Mode VR (touche B, option --vr) : skybox derrière la scène. Le ciel est fixe par
+// rapport à la caméra, comme la pièce l'est pour une webcam posée : il ne bouge pas quand
+// on incline la feuille. Dans le casque, il suit la tête (voir SheetPoseReceiver.cs).
+// ---------------------------------------------------------------------------------------
+void initSky() {
+  int w = 0, h = 0;
+  if (!glTexLoad(reva::config::SKYBOX_PATH, &skyTexture, &w, &h)) return;
+  if (w * 3 != h * 4) {
+    std::cerr << "Skybox ignoree : " << reva::config::SKYBOX_PATH
+              << " doit etre une croix 4x3 (" << w << "x" << h << ")" << std::endl;
+    glDeleteTextures(1, &skyTexture);
+    skyTexture = 0;
+    return;
+  }
+  skyFace = w / 4;
+  skyProgram = linkProgram(skyVertexSrc, skyFragmentSrc);
+  skyTextureLoc = glGetUniformLocation(skyProgram, "uTexture");
+  skyInvProjLoc = glGetUniformLocation(skyProgram, "uInvProj");
+  skyInsetLoc = glGetUniformLocation(skyProgram, "uInset");
+}
+
+void drawSky() {
+  const glm::mat4 invProj = glm::inverse(proj);
+  glDisable(GL_DEPTH_TEST);
+  glUseProgram(skyProgram);
+  glActiveTexture(GL_TEXTURE0);
+  glBindTexture(GL_TEXTURE_2D, skyTexture);
+  glUniform1i(skyTextureLoc, 0);
+  glUniformMatrix4fv(skyInvProjLoc, 1, GL_FALSE, glm::value_ptr(invProj));
+  glUniform1f(skyInsetLoc, 0.5f / skyFace);
+  glBindVertexArray(bgVao);  // même quad plein écran que le fond caméra
+  glDrawArrays(GL_TRIANGLES, 0, 6);
+  glBindVertexArray(0);
+  glEnable(GL_DEPTH_TEST);
+}
+
+void closeSky() {
+  if (skyProgram) glDeleteProgram(skyProgram);
+  if (skyTexture) glDeleteTextures(1, &skyTexture);
+  skyProgram = skyTexture = 0;
+}
+
+// ---------------------------------------------------------------------------------------
 // Enregistrement vidéo de la fenêtre (touche E, option --enregistrer) : glReadPixels,
 // conversion RGB -> BGR, retournement vertical, redimensionnement, cv::VideoWriter.
 // Le fichier est à cadence fixe (RECORD_FPS) et suit le temps réel : une image est
@@ -1166,6 +1257,15 @@ static void renderMirror(int winW, int winH) {
   drawVP = glm::ortho(-regionW / 2, regionW / 2, -regionH / 2, regionH / 2, -100.f, 100.f);
   std::array<bool, 4> keys;
   glRhythmKeyStates(keys);
+  if (vrMode) {
+    // Casque en VR : la vraie feuille n'est plus visible, on la dessine sous le jeu.
+    glUseProgram(spriteProgram);
+    glUniform1i(spriteTextureLoc, 0);
+    glActiveTexture(GL_TEXTURE0);
+    glBindVertexArray(spriteVao);
+    glDisable(GL_DEPTH_TEST);
+    drawRect(0.f, 0.f, 0.f, sheetW_, sheetH_, SHEET_COLOR);
+  }
   drawRhythmLayer(*gamePtr, tiltPtr, gameNow, keys, mirrorReach);
   drawHud(winW, winH);
   drawInfo(w, h);
@@ -1364,8 +1464,21 @@ bool glCubeInit(const CameraParams& cam, cv::Size size) {
 
   initBackground();
   initArScene();
+  initSky();
   return true;
 }
+
+bool glSetVrMode(bool enabled) {
+  if (enabled && skyTexture == 0) {
+    std::cerr << "Mode VR indisponible : skybox non chargee (" << reva::config::SKYBOX_PATH
+              << ")" << std::endl;
+    return false;
+  }
+  vrMode = enabled;
+  return true;
+}
+
+bool glVrMode() { return vrMode; }
 
 void glCubeToggleArScene() { arSceneEnabled = !arSceneEnabled; }
 void glCubeSetArScene(bool enabled) { arSceneEnabled = enabled; }
@@ -1419,12 +1532,15 @@ bool glCubeDraw(bool found, const cv::Mat& rvec, const cv::Mat& tvec) {
   glClearColor(BACKGROUND.r, BACKGROUND.g, BACKGROUND.b, 1.f);
   glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
-  // Upload lazy : le contexte OpenGL est courant ici.
-  if (bgEnabled && bgDirty) uploadBackground();
+  // Upload lazy : le contexte OpenGL est courant ici. En mode VR l'image caméra n'est
+  // pas affichée : elle sera envoyée au retour du passthrough (bgDirty reste vrai).
+  if (bgEnabled && bgDirty && !vrMode) uploadBackground();
 
-  // Fond caméra (passthrough) : quad plein écran, dessiné avant la scène 3D.
-  // Le quad est étiré à la taille de la fenêtre (ratio non conservé pour l'instant).
-  if (bgEnabled && bgTexture != 0) {
+  // Fond : skybox en mode VR, sinon image caméra (passthrough). Quad plein écran,
+  // dessiné avant la scène 3D, étiré à la taille de la fenêtre.
+  if (vrMode) {
+    drawSky();
+  } else if (bgEnabled && bgTexture != 0) {
     glDisable(GL_DEPTH_TEST);
     glUseProgram(bgProgram);
     glActiveTexture(GL_TEXTURE0);
@@ -1499,6 +1615,7 @@ void glCubeClose() {
   glStopRecording();
   glRhythmClose();
   closeArScene();
+  closeSky();
   glDeleteVertexArrays(1, &vao);
   glDeleteBuffers(1, &vbo);
   glDeleteBuffers(1, &ebo);

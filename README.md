@@ -50,6 +50,7 @@ Les programmes se lancent depuis `build/` : les chemins par défaut (`../assets`
 | `--fps` | affiche le panneau FPS dès le lancement (touche `F`) |
 | `--ra` / `--sans-ra` | force l'affichage de la scène AR (par défaut : affichée pour une image ou une vidéo, masquée pour une caméra) |
 | `--miroir` / `--sans-miroir` | force la vue miroir (par défaut : caméras locales seulement) |
+| `--vr` | mode VR dès le lancement (touche `B`) |
 | `--casque ip[:port]` | envoie la pose et l'image du jeu à l'app Quest (voir [quest/README.md](quest/README.md)) |
 | `--son-pc` | garde le son sur le PC avec `--casque` |
 | `-h`, `--help` | aide |
@@ -82,6 +83,7 @@ En cas d'erreur fatale, le programme affiche un message et sort avec un code pro
 | `F` | panneau FPS en haut à gauche, aussi dans le casque (voir ci-dessous) |
 | `F12` | capture de la fenêtre (`capture_NNN.png`) |
 | `P` / `T` | passthrough (fond caméra) / plan de référence du tilt |
+| `B` | mode VR : la skybox `assets/skybox.png` remplace l'image caméra en fond (aussi dans le casque) |
 | `D` | fenêtres de debug OpenCV |
 | flèches | taps clavier (debug) |
 

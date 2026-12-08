@@ -7,3 +7,5 @@
 /.vs/
 /.idea/
 *.apk
+/Assets/ReVA/Resources/
+/Assets/ReVA/Resources.meta

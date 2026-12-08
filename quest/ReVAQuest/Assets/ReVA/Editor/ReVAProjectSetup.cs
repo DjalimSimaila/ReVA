@@ -27,6 +27,11 @@ public static class ReVAProjectSetup
     const string ScenePath = "Assets/Scenes/ReVA.unity";
     const string MaterialDir = "Assets/ReVA/Materials";
     const string ApkPath = "Builds/ReVA.apk";
+    // Skybox du mode VR : copie de assets/skybox.png (croix 4x3) importée en cubemap.
+    // Dans Resources : chargée par SheetPoseReceiver, sans dépendre de la scène.
+    const string SkyboxSource = "../../../assets/skybox.png";  // depuis Assets/
+    const string SkyboxTexture = "Assets/ReVA/Resources/ReVASkybox.png";
+    const string SkyboxMaterial = "Assets/ReVA/Resources/ReVASkybox.mat";
 
     // Feuille A4 (m), comme a4ObjectPoints() côté PC
     const float SheetW = 0.297f, SheetH = 0.210f;
@@ -36,6 +41,7 @@ public static class ReVAProjectSetup
     {
         ConfigurePlayer();
         ConfigureXR();
+        ImportSkybox();
         CreateScene();
         AssetDatabase.SaveAssets();
         Debug.Log("[ReVA] Projet configuré");
@@ -44,6 +50,7 @@ public static class ReVAProjectSetup
     [MenuItem("ReVA/2. Construire l'APK")]
     public static void Build()
     {
+        ImportSkybox();  // aussi avec "build.sh build", qui ne reconfigure pas
         EditorUserBuildSettings.buildAppBundle = false;
         Directory.CreateDirectory(Path.GetDirectoryName(ApkPath));
         var report = BuildPipeline.BuildPlayer(new BuildPlayerOptions
@@ -57,6 +64,38 @@ public static class ReVAProjectSetup
         var s = report.summary;
         Debug.Log($"[ReVA] Build {s.result} : {s.outputPath} ({s.totalSize / (1024 * 1024)} Mo, {s.totalErrors} erreur(s))");
         if (Application.isBatchMode) EditorApplication.Exit(s.result == BuildResult.Succeeded ? 0 : 1);
+    }
+
+    [MenuItem("ReVA/3. Importer la skybox (mode VR)")]
+    public static void ImportSkybox()
+    {
+        string src = Path.GetFullPath(Path.Combine(Application.dataPath, SkyboxSource));
+        if (!File.Exists(src))
+        {
+            Debug.LogWarning($"[ReVA] Skybox introuvable : {src} (mode VR indisponible)");
+            return;
+        }
+        Directory.CreateDirectory(Path.GetDirectoryName(SkyboxTexture));
+        File.Copy(src, SkyboxTexture, true);
+        AssetDatabase.ImportAsset(SkyboxTexture, ImportAssetOptions.ForceUpdate);
+
+        var importer = (TextureImporter)AssetImporter.GetAtPath(SkyboxTexture);
+        importer.textureShape = TextureImporterShape.TextureCube;
+        importer.generateCubemap = TextureImporterGenerateCubemap.FullCubemap;  // croix 4x3
+        importer.sRGBTexture = true;
+        importer.SaveAndReimport();
+
+        var cubemap = AssetDatabase.LoadAssetAtPath<Cubemap>(SkyboxTexture);
+        var mat = AssetDatabase.LoadAssetAtPath<Material>(SkyboxMaterial);
+        if (mat == null)
+        {
+            mat = new Material(Shader.Find("Skybox/Cubemap"));
+            AssetDatabase.CreateAsset(mat, SkyboxMaterial);
+        }
+        mat.SetTexture("_Tex", cubemap);
+        EditorUtility.SetDirty(mat);
+        AssetDatabase.SaveAssets();
+        Debug.Log($"[ReVA] Skybox importée : {SkyboxMaterial}");
     }
 
     static void ConfigurePlayer()

@@ -103,6 +103,13 @@ Le son passe aussi par le casque (`HeadsetAudio`, ajouté sur l'objet ReVA) : mu
 la map et sons de frappe, calés sur l'horloge du PC. Si la musique paraît décalée par
 rapport aux notes, régler *Extra Offset Ms* (positif = musique plus tôt).
 
+**Mode VR** (touche `B` ou option `--vr` côté PC) : le PC envoie `V 1`, et le casque
+remplace le passthrough par la skybox `assets/skybox.png` (croix 4x3), fixe dans le monde
+quand on tourne la tête. La vraie feuille n'étant plus visible, le PC la dessine en blanc
+sous les notes dans l'image du jeu. `V 0` (ou la déconnexion du PC) ramène le passthrough.
+La skybox est copiée dans `Assets/ReVA/Resources/` et importée en cubemap à chaque build
+(`ReVAProjectSetup.ImportSkybox`, menu **ReVA > 3**) : il faut donc reconstruire l'APK.
+
 ## Ajouter la 3D du jeu
 
 Ouvrir `quest/ReVAQuest` dans Unity Hub (*Add → Add project from disk*), scène
