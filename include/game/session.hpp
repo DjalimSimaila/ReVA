@@ -31,7 +31,7 @@ namespace reva {
     public:
       enum Phase { WaitSheet, Calibrate, Play, Paused, Lost, Finished, Failed };
 
-      enum Source { Tilt, Keyboard };
+      enum Source { Tilt, Keyboard, Ai };
 
       static constexpr double leadIn = 2.0;        ///< avant le temps 0 de la map
       static constexpr double resumeCountdown = 1.5;
@@ -58,11 +58,13 @@ namespace reva {
       void setLatency(double sec) { latency_ = sec; }
 
     private:
-      bool held(int dir) const { return heldBy_[Tilt][dir] || heldBy_[Keyboard][dir]; }
+      bool held(int dir) const {
+        return heldBy_[Tilt][dir] || heldBy_[Keyboard][dir] || heldBy_[Ai][dir];
+      }
 
       RhythmGame& game_;
       /// Suivi même en pause : sert à savoir, à la reprise, si un hold est encore tenu.
-      bool heldBy_[2][4] = {};
+      bool heldBy_[3][4] = {};
       GameClock clock_;
       Phase phase_ = WaitSheet;
       bool found_ = false, calibrated_ = false;

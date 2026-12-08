@@ -44,6 +44,8 @@
               gdb
               clang-tools # clangd, clang-format
               v4l-utils # debug webcam
+              # IA : outillage données et entraînement (tools/dataset.py, phase 3)
+              (python3.withPackages (ps: with ps; [ numpy torch ]))
             ];
             buildInputs = libs;
 

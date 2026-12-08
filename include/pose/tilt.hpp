@@ -65,6 +65,10 @@ namespace reva {
       double angleDeg() const;
       double magnitude() const;
 
+      /// Inclinaison déjà connue (IA, simulation) : pas de caméra, de neutre ni de filtre ;
+      /// mêmes seuils et même hystérésis que pour la feuille. t en secondes.
+      void feed(double rightDeg, double upDeg, double t);
+
       /// Une seule direction active à la fois (-1 : aucune).
       int activeDir() const { return activeDir_; }
       bool active(int dir) const { return dir >= 0 && dir == activeDir_; }
