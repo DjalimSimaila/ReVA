@@ -271,6 +271,46 @@ static void testHolds() {
     CHECK(g.count(reva::Perfect) == 2); }
 }
 
+static void testNoteEvents() {
+  using G = reva::RhythmGame;
+  // Tap exact : un événement de tête Perfect avec le bon index et la bonne direction.
+  { G g({{1.0, 0, false}}, 1.5, G::Tap);
+    for (double t = 0; t < 1.0; t += 0.01) g.update(t);
+    g.tap(0, 1.0);
+    const auto ev = g.takeNoteEvents();
+    CHECK(ev.size() == 1);
+    if (!ev.empty()) {
+      CHECK(ev[0].note == 0 && ev[0].dir == 0 && ev[0].judgement == reva::Perfect);
+      CHECK(!ev[0].tail && std::fabs(ev[0].time - 1.0) < 1e-9 && std::fabs(ev[0].error) < 1e-9);
+    }
+    CHECK(g.takeNoteEvents().empty());  // la file est vidée
+  }
+  // Hold : tête puis queue, la queue est marquée tail.
+  { G g({{1.0, 2, false, 2.0}}, 1.5, G::Tap);
+    for (double t = 0; t < 1.0; t += 0.01) g.update(t);
+    g.tap(2, 1.0);
+    for (double t = 1.0; t <= 2.1; t += 0.01) g.update(t);
+    const auto ev = g.takeNoteEvents();
+    CHECK(ev.size() == 2);
+    if (ev.size() == 2) CHECK(!ev[0].tail && ev[1].tail && ev[1].note == 0);
+  }
+  // Note manquée : un événement Miss avec l'erreur positive (en retard).
+  { G g({{1.0, 3, false}}, 1.5, G::Tap);
+    for (double t = 0; t <= 1.5; t += 0.01) g.update(t);
+    const auto ev = g.takeNoteEvents();
+    CHECK(ev.size() == 1);
+    if (ev.size() == 1) {
+      CHECK(ev[0].judgement == reva::Miss && ev[0].dir == 3 && !ev[0].tail && ev[0].error > 0);
+    }
+  }
+  // Hold jamais attrapé : tête et queue ratées (deux événements, un seul malus de PV).
+  { G g({{1.0, 0, false, 1.5}}, 1.5, G::Tap);
+    for (double t = 0; t <= 1.5; t += 0.01) g.update(t);
+    const auto ev = g.takeNoteEvents();
+    CHECK(ev.size() == 2 && ev[0].judgement == reva::Miss && ev[1].tail && g.hp() == 92);
+  }
+}
+
 static void testTiltRelease() {
   reva::TiltDetector t;
   double now = 0;
@@ -379,6 +419,7 @@ int main() {
   testTilt();
   testTiltRelease();
   testHolds();
+  testNoteEvents();
   testPose();
   testSession();
   if (failures == 0) std::printf("OK\n");

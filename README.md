@@ -53,6 +53,7 @@ Les programmes se lancent depuis `build/` : les chemins par défaut (`../assets`
 | `--vr` | mode VR dès le lancement (touche `B`) |
 | `--casque ip[:port]` | envoie la pose et l'image du jeu à l'app Quest (voir [quest/README.md](quest/README.md)) |
 | `--son-pc` | garde le son sur le PC avec `--casque` |
+| `--donnees dir` | enregistre chaque partie jouée (tilt, notes, jugements, score) dans `dir` pour entraîner l'IA |
 | `-h`, `--help` | aide |
 
 Exemples, avec les données du sujet ([input.jpg](https://mavromatis.org/ravm/input.jpg), [input.mp4](https://mavromatis.org/ravm/input.mp4), [input_camera.yaml](https://mavromatis.org/ravm/input_camera.yaml)) placées dans `data/` :
@@ -201,6 +202,7 @@ Le code est séparé en modules, avec la même arborescence dans `src/` et `incl
 | `pose/tilt.*` | `TiltDetector` : inclinaison de la feuille (angles, directions actives, taps) |
 | `game/game.*` | `RhythmGame` : logique du jeu (notes, jugement, score, HP) — sans OpenGL |
 | `game/session.*` | `GameClock` (pause, décompte) et `GameSession` (déroulement) |
+| `game/dataset.*` | `DatasetRecorder` : enregistrement des parties (tilt, notes, jugements) pour l'IA |
 | `audio/audio.*` | musique, métronome et sons (miniaudio) |
 | `game/mapLoader.*` | maps JSON + générateur `genMap` |
 | `rendering/renderer.hpp` | API OpenGL : fenêtre, passthrough, scène AR, sprites, enregistrement, commandes clavier |
@@ -271,11 +273,41 @@ L'app Unity `quest/ReVAQuest` envoie la caméra passthrough du casque en MJPEG n
 ![Scène AR sur l'image du sujet](docs/ar_image_sujet.png)
 
 
+## 16. Collecte de données pour l'IA (futur mode 2 joueurs)
+
+Objectif : un mode à deux joueurs (deux casques, casque + webcam, deux webcams, ou joueur 2
+contrôlé par une IA locale, sans réseau). Première brique : enregistrer des parties humaines
+pour entraîner la politique de l'IA (imitation du tilt).
+
+Lancer une ou plusieurs parties avec `--donnees data/sessions` ; à chaque passage en phase
+de jeu, un nouveau dossier est créé, et il est refermé à la fin, à l'échec ou au redémarrage :
+
+```
+data/sessions/session_20261208-143012_000/
+  meta.json    map, mode, latence, liste complète des notes (s)
+  frames.csv   une ligne par image rendue : observation + action du joueur
+  events.csv   une ligne par jugement de note (le « score de note »)
+  result.json  score, précision, combo, PV, compte des jugements, erreur moyenne
+```
+
+`frames.csv` contient l'horloge (`t`, `song_t`), la phase, l'état de détection et la
+**pose de tilt** (`tilt_right`, `tilt_up` en degrés, magnitude, angle, `active_dir`), les
+**statistiques de jeu** (score, combo, PV, précision, compte par jugement, dernier
+jugement), puis les `LOOKAHEAD` prochaines notes (`nI_dt` relatif au temps musical,
+`nI_dir`, `nI_hold`). C'est directement l'observation (notes à venir + état) et l'action
+humaine (tilt) pour de l'apprentissage par imitation.
+
+`events.csv` : `song_t,note,dir,judgement,error_ms,tail` (`judgement` : 0=Perfect,
+1=Great, 2=Good, 3=Bad, 4=Miss ; `error_ms` négatif = en avance ; `tail` = queue d'un hold).
+La logique du jeu étant pure (`RhythmGame`), elle peut aussi être rejouée hors rendu pour un
+entraînement par simulation/RL à grande vitesse sur une seule machine.
+
 # Chantiers actuels
 
 - Calibrer la webcam et DroidCam séparément, puis régler la latence en conditions réelles.
 - Composer une vraie map sur un morceau.
 - Entrée tactile : taper les flèches en touchant la feuille (au lieu de l’inclinaison/clavier).
 - Compléter le protocole de test ([docs/tests.md](docs/tests.md)) avec nos vidéos et la webcam (T5 à T7).
+- IA joueur 2 : entraîner une politique sur les parties enregistrées (`--donnees`), puis mode à deux joueurs local.
 
 
