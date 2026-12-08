@@ -490,6 +490,73 @@ void drawHud(int w, int h) {
   glDisable(GL_BLEND);
 }
 
+// Panneau d'informations (FPS...), en haut à gauche : texture à la taille du texte,
+// dessinée à sa taille en pixels dans la fenêtre comme dans l'image du casque.
+std::vector<std::string> infoLines;
+bool infoDirty = false;
+SpriteTex infoTex;
+
+void uploadInfo() {
+  const double scale = 0.5;
+  const int thick = 1, pad = 6;
+  int lineH = 0, maxW = 0;
+  for (const std::string& line : infoLines) {
+    int base = 0;
+    const cv::Size s = cv::getTextSize(line, cv::FONT_HERSHEY_SIMPLEX, scale, thick, &base);
+    maxW = std::max(maxW, s.width);
+    lineH = std::max(lineH, s.height + base + 4);
+  }
+  const int w = maxW + 2 * pad, h = lineH * (int)infoLines.size() + 2 * pad;
+  cv::Mat rgba(h, w, CV_8UC4, cv::Scalar(0, 0, 0, 170));
+  int y = pad + lineH - 6;
+  for (const std::string& line : infoLines) {
+    cv::putText(rgba, line, {pad, y}, cv::FONT_HERSHEY_SIMPLEX, scale,
+                cv::Scalar(120, 255, 120, 255), thick, cv::LINE_AA);
+    y += lineH;
+  }
+  cv::flip(rgba, rgba, 0);
+  if (!infoTex.id) {
+    glGenTextures(1, &infoTex.id);
+    glBindTexture(GL_TEXTURE_2D, infoTex.id);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  }
+  glBindTexture(GL_TEXTURE_2D, infoTex.id);
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data);
+  infoTex.w = w;
+  infoTex.h = h;
+  infoDirty = false;
+}
+
+// w, h : taille de la cible (fenêtre ou image du casque), en pixels.
+void drawInfo(int w, int h) {
+  if (infoLines.empty() || !rhythmReady) return;
+  if (infoDirty) uploadInfo();
+  const float sx = 2.f * infoTex.w / w, sy = 2.f * infoTex.h / h;
+  const float margin = 8.f;
+  glm::mat4 m = glm::translate(glm::mat4(1.f),
+      glm::vec3(-1.f + 2.f * margin / w + sx / 2, 1.f - 2.f * margin / h - sy / 2, 0.f));
+  m = glm::scale(m, glm::vec3(sx, sy, 1.f));
+  glUseProgram(spriteProgram);
+  glActiveTexture(GL_TEXTURE0);
+  glBindTexture(GL_TEXTURE_2D, infoTex.id);
+  glUniform1i(spriteTextureLoc, 0);
+  glUniform3f(spriteTintLoc, 1.f, 1.f, 1.f);
+  glUniform1f(spriteAlphaLoc, 1.f);
+  glUniformMatrix4fv(spriteMvpLoc, 1, GL_FALSE, glm::value_ptr(m));
+  glEnable(GL_BLEND);
+  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+  glDisable(GL_DEPTH_TEST);
+  glBindVertexArray(spriteVao);
+  glDrawArrays(GL_TRIANGLES, 0, 6);
+  glBindVertexArray(0);
+  glEnable(GL_DEPTH_TEST);
+  glDisable(GL_BLEND);
+}
+
 glm::mat4 projectionFromK(const cv::Mat& K, int W, int H, float near, float far) {
   float fx = (float)K.at<double>(0, 0), fy = (float)K.at<double>(1, 1);
   float cx = (float)K.at<double>(0, 2), cy = (float)K.at<double>(1, 2);
@@ -1098,6 +1165,7 @@ static void renderMirror(int winW, int winH) {
   glRhythmKeyStates(keys);
   drawRhythmLayer(*gamePtr, tiltPtr, gameNow, keys, mirrorReach);
   drawHud(winW, winH);
+  drawInfo(w, h);
 
   mirrorOut.rgba.create(h, w, CV_8UC4);
   glPixelStorei(GL_PACK_ALIGNMENT, 1);
@@ -1132,6 +1200,8 @@ void glRhythmClose() {
   }
   if (hudTex.id) glDeleteTextures(1, &hudTex.id);
   hudTex.id = 0;
+  if (infoTex.id) glDeleteTextures(1, &infoTex.id);
+  infoTex.id = 0;
 
   if (spriteVbo) glDeleteBuffers(1, &spriteVbo);
   if (spriteVao) glDeleteVertexArrays(1, &spriteVao);
@@ -1189,6 +1259,12 @@ void glSetHud(const std::vector<std::string>& lines) {
   if (lines == hudLines) return;
   hudLines = lines;
   hudDirty = true;
+}
+
+void glSetInfo(const std::vector<std::string>& lines) {
+  if (lines == infoLines) return;
+  infoLines = lines;
+  infoDirty = true;
 }
 
 void glCubeToggleTiltPlane() {
@@ -1386,6 +1462,7 @@ bool glCubeDraw(bool found, const cv::Mat& rvec, const cv::Mat& tvec) {
   drawArScene();
 
   drawHud(fbW, fbH);
+  drawInfo(fbW, fbH);
 
   if (mirrorEnabled && gamePtr && rhythmReady) {
     renderMirror(fbW, fbH);

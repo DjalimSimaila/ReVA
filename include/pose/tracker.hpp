@@ -31,6 +31,7 @@ namespace reva {
     Contours quad;
     cv::Point seed;
     double reprojErr = 0.0;
+    double procMs = 0.0;   ///< temps de traitement de l'image par la vision (ms)
   };
 
   /// Image -> pose + inclinaison. Aucun thread ici : testable sur une vidéo.

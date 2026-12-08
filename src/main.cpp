@@ -61,6 +61,33 @@ void showDebug(const reva::TrackResult& r, const CameraParams& cam) {
   cv::imshow("debug", img);
 }
 
+/// Cadences mesurées sur des fenêtres de 0,5 s, pour le panneau FPS (touche F).
+struct FpsMeter {
+  double windowStart = -1.0;
+  long render = 0, vision = 0, mirror = 0, captureStart = 0;
+  double procMsSum = 0.0, latencyMsSum = 0.0;
+  std::vector<std::string> lines;
+
+  // Appelé une fois par tour de boucle ; renvoie vrai quand les lignes sont recalculées.
+  bool update(double now, long captured, bool headset) {
+    if (windowStart < 0.0) { windowStart = now; captureStart = captured; return false; }
+    const double dt = now - windowStart;
+    if (dt < 0.5) return false;
+    const double camFps = (captured - captureStart) / dt;
+    lines = {cv::format("Rendu   %5.1f i/s", render / dt),
+             cv::format("Vision  %5.1f i/s  %.1f ms", vision / dt,
+                        vision ? procMsSum / vision : 0.0),
+             cv::format("Camera  %5.1f i/s", camFps),
+             cv::format("Latence %5.0f ms", vision ? latencyMsSum / vision : 0.0)};
+    if (headset) lines.push_back(cv::format("Casque  %5.1f i/s", mirror / dt));
+    windowStart = now;
+    captureStart = captured;
+    render = vision = mirror = 0;
+    procMsSum = latencyMsSum = 0.0;
+    return true;
+  }
+};
+
 std::string readFile(const std::string& path) {
   std::ifstream in(path, std::ios::binary);
   return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
@@ -107,6 +134,7 @@ void printUsage() {
       "  camera.yaml : calibration, ou 'auto' (camera du Quest)\n"
       "Options :\n"
       "  --enregistrer f.avi  enregistre la fenetre OpenGL des le lancement (touche E)\n"
+      "  --fps                affiche les FPS des le lancement (touche F)\n"
       "  --ra / --sans-ra     force la scene AR de demonstration (cube, axes, coins ; touche C)\n"
       "  --miroir / --sans-miroir  force la vue miroir (par defaut : cameras locales seulement)\n"
       "  --casque ip[:port]   envoie la pose et l'image du jeu a l'app Quest\n"
@@ -121,13 +149,14 @@ void printUsage() {
 int run(int argc, char* argv[]) {
   std::vector<std::string> args;
   std::string headsetAddr, recordPath;
-  bool keepPcSound = false;
+  bool keepPcSound = false, fpsAtStart = false;
   int forceAr = -1, forceMirror = -1;  // -1 : automatique
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     if (a == "--casque" && i + 1 < argc) headsetAddr = argv[++i];
     else if (a == "--son-pc") keepPcSound = true;
     else if (a == "--enregistrer" && i + 1 < argc) recordPath = argv[++i];
+    else if (a == "--fps") fpsAtStart = true;
     else if (a == "--ra") forceAr = 1;
     else if (a == "--sans-ra") forceAr = 0;
     else if (a == "--miroir") forceMirror = 1;
@@ -213,6 +242,8 @@ int run(int argc, char* argv[]) {
   reva::TrackingThread tracking(vision);
   reva::TrackResult last;
   bool debug = false;
+  bool showFps = fpsAtStart;
+  FpsMeter fps;
   int seenHits = 0, seenMisses = 0;
   // Vue des notes : approche plus longue que celle de la map, les couloirs sont longs.
   double approach = std::max(beatmap.approach, 2.5);
@@ -258,6 +289,10 @@ int run(int argc, char* argv[]) {
         glStartRecording(name);
       }
     }
+    if (glPollKey(GLFW_KEY_F)) {
+      showFps = !showFps;
+      if (!showFps) glSetInfo({});
+    }
     if (glPollKey(GLFW_KEY_D)) {
       debug = !debug;
       if (!debug) cv::destroyAllWindows();
@@ -278,6 +313,9 @@ int run(int argc, char* argv[]) {
     reva::TrackResult fresh;
     if (tracking.poll(fresh)) {
       last = std::move(fresh);
+      ++fps.vision;
+      fps.procMsSum += last.procMs;
+      fps.latencyMsSum += (reva::monotonicSec() - last.time) * 1000.0;  // capture -> rendu
       glCubeSetBackground(last.frame);
       session.onTracking(last.found, last.tilt.calibrated(), last.time);
       if (headset) headset->sendPose(last.frameId, last.found, last.rvec, last.tvec);
@@ -350,10 +388,17 @@ int run(int argc, char* argv[]) {
 
     // 5) Casque : il reçoit l'image du jeu dessinée par la fenêtre (miroir)
     MirrorFrame mirror;
-    if (headset && glPollMirrorFrame(mirror))
+    if (headset && glPollMirrorFrame(mirror)) {
       headset->sendMirror(mirror.rgba, mirror.regionW, mirror.regionH);
+      ++fps.mirror;
+    }
 
-    // 6) Rendu (et image miroir pour le casque, relue à la prochaine boucle)
+    // 6) Panneau FPS (touche F) : fenêtre et image du casque.
+    ++fps.render;
+    if (fps.update(now, tracking.capturedFrames(), headset != nullptr) && showFps)
+      glSetInfo(fps.lines);
+
+    // 7) Rendu (et image miroir pour le casque, relue à la prochaine boucle)
     glRhythmSetView(approach, wideView);
     glCubeSetGame(&game, &last.tilt, last.sheet, session.songTime(now));
     glSetHud(hudFor(session, game, last, now));

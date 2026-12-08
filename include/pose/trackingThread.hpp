@@ -34,6 +34,8 @@ namespace reva {
       /// Taps accumulés : aucun n'est perdu même si un résultat a été sauté.
       std::vector<TapEvent> takeTaps();
       bool ended() const { return ended_; }
+      /// Nombre d'images lues sur la source depuis le début (cadence caméra).
+      long capturedFrames() const { return captured_; }
 
       void recalibrate() { recalibrate_ = true; }
       void flipX() { flipX_ = true; }
@@ -47,6 +49,7 @@ namespace reva {
       SheetTracker tracker_;
       std::atomic<bool> stop_{false}, ended_{false};
       std::atomic<bool> recalibrate_{false}, flipX_{false}, flipY_{false};
+      std::atomic<long> captured_{0};
 
       std::mutex frameMutex_;
       std::condition_variable frameReady_;
