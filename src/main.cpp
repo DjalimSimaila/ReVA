@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <array>
+#include <cmath>
 #include <fstream>
 #include <iterator>
 #include <iostream>
@@ -25,6 +26,7 @@
 #include "audio/audio.hpp"
 #include "config.hpp"
 #include "errors.hpp"
+#include "game/dataset.hpp"
 #include "game/game.hpp"
 #include "game/mapLoader.hpp"
 #include "game/session.hpp"
@@ -140,6 +142,7 @@ void printUsage() {
       "  --vr                 mode VR : skybox en fond a la place de la camera (touche B)\n"
       "  --casque ip[:port]   envoie la pose et l'image du jeu a l'app Quest\n"
       "  --son-pc             garde le son sur le PC avec --casque\n"
+      "  --donnees dir        enregistre chaque partie (tilt, notes, score) pour l'IA\n"
       "  -h, --help           cette aide\n";
 }
 
@@ -149,7 +152,7 @@ void printUsage() {
  */
 int run(int argc, char* argv[]) {
   std::vector<std::string> args;
-  std::string headsetAddr, recordPath;
+  std::string headsetAddr, recordPath, datasetDir;
   bool keepPcSound = false, fpsAtStart = false, vrAtStart = false;
   int forceAr = -1, forceMirror = -1;  // -1 : automatique
   for (int i = 1; i < argc; ++i) {
@@ -157,6 +160,7 @@ int run(int argc, char* argv[]) {
     if (a == "--casque" && i + 1 < argc) headsetAddr = argv[++i];
     else if (a == "--son-pc") keepPcSound = true;
     else if (a == "--enregistrer" && i + 1 < argc) recordPath = argv[++i];
+    else if ((a == "--donnees" || a == "--dataset") && i + 1 < argc) datasetDir = argv[++i];
     else if (a == "--fps") fpsAtStart = true;
     else if (a == "--vr") vrAtStart = true;
     else if (a == "--ra") forceAr = 1;
@@ -225,6 +229,10 @@ int run(int argc, char* argv[]) {
 
   reva::RhythmGame game(beatmap.notes, beatmap.approach);
   reva::GameSession session(game);
+  // Collecte pour l'IA : une partie jouée = un dossier sous datasetDir.
+  reva::DatasetRecorder recorder(datasetDir);
+  if (recorder.enabled()) std::cout << "Donnees : " << datasetDir << std::endl;
+  reva::GameSession::Phase prevPhase = session.phase();
   reva::AudioPlayer audio;
   double audioOffset = beatmap.audioOffset;
   if (beatmap.audio.empty() || !audio.loadMusic(beatmap.audio)) {
@@ -355,6 +363,39 @@ int run(int argc, char* argv[]) {
     }
     session.update(now);
 
+    // 3b) Collecte pour l'IA : démarre à l'entrée en jeu, se termine à la fin/échec.
+    {
+      const Session::Phase phase = session.phase();
+      if (phase == Session::Play && !recorder.recording())
+        recorder.begin(beatmap, mapPath, game, (int)std::lround(latency * 1000.0));
+      // Toujours vider la file, même sans collecte, pour ne pas l'accumuler.
+      recorder.writeEvents(game.takeNoteEvents());
+      if (recorder.recording()) {
+        reva::FrameSample sample;
+        sample.now = now;
+        sample.songTime = session.songTime(now);
+        sample.phase = static_cast<int>(phase);
+        sample.frameId = last.frameId;
+        sample.captureTime = last.time;
+        sample.found = last.found;
+        sample.calibrated = last.tilt.calibrated();
+        sample.tiltRight = last.tilt.angleRight();
+        sample.tiltUp = last.tilt.angleUp();
+        sample.tiltMagnitude = last.tilt.magnitude();
+        sample.tiltAngle = last.tilt.angleDeg();
+        sample.activeDir = last.tilt.activeDir();
+        recorder.writeFrame(sample, game);
+      }
+      if (phase == Session::Finished || phase == Session::Failed) {
+        recorder.end(game, phase == Session::Failed ? "failed" : "finished",
+                     session.songTime(now));
+      } else if (recorder.recording() && phase == Session::WaitSheet &&
+                 prevPhase != Session::WaitSheet) {
+        recorder.end(game, "interrupted", session.songTime(now));
+      }
+      prevPhase = phase;
+    }
+
     // 4) Son
     audio.sync(session.songTime(now) + audioOffset,
                session.phase() == reva::GameSession::Play && session.clock().running(now));
@@ -415,6 +456,7 @@ int run(int argc, char* argv[]) {
     if (!glCubeDraw(last.found, last.rvec, last.tvec)) break;
   }
 
+  recorder.end(game, "interrupted", session.songTime(reva::monotonicSec()));
   glCubeClose();
   return 0;
 }

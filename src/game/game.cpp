@@ -65,24 +65,27 @@ namespace reva {
     lastJudgement_ = Miss;
     lastJudgementTime_ = -1.0;
     lastJudgementDir_ = -1;
+    events_.clear();
   }
 
   void RhythmGame::update(double nowSec) {
     if (failed()) return;
     for (auto& n : notes_) {
       if (n.judged) continue;
+      const int index = static_cast<int>(&n - notes_.data());
 
       if (n.holding) {
         const bool ended = nowSec >= n.endTime;
         if (n.releasedAt < 0.0) {
           if (!ended) continue;
           n.judged = true;                        // tenue jusqu'au bout
-          applyJudgement(Perfect, nowSec, n.dir);
+          applyJudgement(Perfect, nowSec, n.dir, true, index, 0.0, true);
         } else if (ended || nowSec - n.releasedAt > holdGrace) {
           // Relâchée : près de la fin c'est jugé, trop tôt c'est raté.
           const double early = (n.endTime - n.releasedAt) / tailLeniency;
           n.judged = true;
-          applyJudgement(early > badWindow ? Miss : judgeFor(std::max(0.0, early)), nowSec, n.dir);
+          applyJudgement(early > badWindow ? Miss : judgeFor(std::max(0.0, early)),
+                         nowSec, n.dir, true, index, n.releasedAt - n.endTime, true);
         }
         if (n.judged) n.holding = false;
         continue;
@@ -90,15 +93,15 @@ namespace reva {
 
       // Position : déjà penché du bon côté quand la note arrive -> Perfect.
       if (mode_ == Position && held_[n.dir] && nowSec >= n.hitTime) {
-        hit(n, 0.0, nowSec);
+        hit(n, index, 0.0, nowSec);
         continue;
       }
 
       if (nowSec - n.hitTime > badWindow) {
         n.judged = true;
-        applyJudgement(Miss, nowSec, n.dir);
+        applyJudgement(Miss, nowSec, n.dir, true, index, nowSec - n.hitTime, false);
         // Hold jamais attrapé : la queue est ratée aussi, mais un seul malus de PV.
-        if (n.isHold()) applyJudgement(Miss, nowSec, n.dir, false);
+        if (n.isHold()) applyJudgement(Miss, nowSec, n.dir, false, index, 0.0, true);
       }
     }
   }
@@ -120,9 +123,10 @@ namespace reva {
       for (auto& n : notes_)
         if (!n.judged && !n.holding && n.dir == dir && n.hitTime <= nowSec &&
             nowSec - n.hitTime <= badWindow) {
-          errorSum_ += nowSec - n.hitTime;
+          const double err = nowSec - n.hitTime;
+          errorSum_ += err;
           errorCount_++;
-          hit(n, nowSec - n.hitTime, nowSec);
+          hit(n, static_cast<int>(&n - notes_.data()), err, nowSec);
           return;
         }
       return;
@@ -143,15 +147,16 @@ namespace reva {
     if (best < 0) return;
 
     Note& n = notes_[best];
-    errorSum_ += nowSec - n.hitTime;
+    const double err = nowSec - n.hitTime;
+    errorSum_ += err;
     errorCount_++;
-    hit(n, nowSec - n.hitTime, nowSec);
+    hit(n, best, err, nowSec);
   }
 
-  void RhythmGame::hit(Note& n, double dt, double nowSec) {
+  void RhythmGame::hit(Note& n, int index, double dt, double nowSec) {
     if (n.isHold()) n.holding = true;
     else n.judged = true;
-    applyJudgement(judgeFor(dt), nowSec, n.dir);
+    applyJudgement(judgeFor(dt), nowSec, n.dir, true, index, dt, false);
   }
 
   void RhythmGame::release(int dir, double nowSec) {
@@ -176,7 +181,8 @@ namespace reva {
     return true;
   }
 
-  void RhythmGame::applyJudgement(Judgement j, double nowSec, int dir, bool affectHp) {
+  void RhythmGame::applyJudgement(Judgement j, double nowSec, int dir, bool affectHp,
+                                  int noteIndex, double errorSec, bool tail) {
     counts_[j]++;
     judgedCount_++;
     score_ += baseScore(j);
@@ -195,6 +201,13 @@ namespace reva {
     lastJudgementTime_ = nowSec;
     lastJudgementDir_ = dir;
     hasJudgement_ = true;
+    events_.push_back({nowSec, noteIndex, dir, j, errorSec, tail});
+  }
+
+  std::vector<NoteEvent> RhythmGame::takeNoteEvents() {
+    std::vector<NoteEvent> out;
+    out.swap(events_);
+    return out;
   }
 
   double RhythmGame::endTime() const {

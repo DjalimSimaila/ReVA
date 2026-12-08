@@ -12,6 +12,17 @@ namespace reva {
   /// Jugement d'une note, du meilleur au pire (fenêtres : RhythmGame::perfectWindow...).
   enum Judgement { Perfect, Great, Good, Bad, Miss };
 
+  /// Un jugement, dans l'ordre chronologique. Sert à journaliser les parties pour
+  /// entraîner l'IA (une ligne par note dans events.csv, voir game/dataset.hpp).
+  struct NoteEvent {
+    double time = 0.0;       ///< temps musical du jugement (s)
+    int note = -1;           ///< index de la note dans la map
+    int dir = -1;            ///< direction de la note (0=up..3=right)
+    Judgement judgement = Miss;
+    double error = 0.0;      ///< écart signé tap - note (s), négatif = en avance
+    bool tail = false;       ///< vrai pour la queue d'une note longue
+  };
+
   /// Note de la map.
   /// Directions : 0=up, 1=down, 2=left, 3=right.
   /// Dans le jeu 1K à inclinaison, dir désigne le CÔTÉ D'OÙ VIENT la note, donc
@@ -68,6 +79,9 @@ namespace reva {
       /// Nombre total de jugements depuis le début (sert à repérer les nouveaux).
       int judgedCount() const { return judgedCount_; }
 
+      /// Récupère et vide les jugements accumulés depuis le dernier appel.
+      std::vector<NoteEvent> takeNoteEvents();
+
       /// Fenêtres de timing (secondes).
       static constexpr double perfectWindow = 0.050;
       static constexpr double greatWindow = 0.100;
@@ -79,9 +93,10 @@ namespace reva {
       static constexpr double tailLeniency = 1.5;
 
     private:
-      void applyJudgement(Judgement j, double nowSec, int dir, bool affectHp = true);
+      void applyJudgement(Judgement j, double nowSec, int dir, bool affectHp,
+                          int noteIndex, double errorSec, bool tail);
 
-      void hit(Note& n, double dt, double nowSec);
+      void hit(Note& n, int index, double dt, double nowSec);
 
       std::vector<Note> notes_;
       double approach_;
@@ -99,6 +114,7 @@ namespace reva {
       Judgement lastJudgement_ = Miss;
       double lastJudgementTime_ = -1.0;
       int lastJudgementDir_ = -1;
+      std::vector<NoteEvent> events_;  ///< jugements depuis le dernier takeNoteEvents()
   };
 
 }
