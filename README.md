@@ -23,7 +23,7 @@ Dépendances : CMake ≥ 3.10, compilateur C++17, OpenCV (4 ou 5), GLFW 3, GLEW,
 **Windows (MSYS2 UCRT64)** :
 
 ```bash
-pacman -S mingw-w64-ucrt-x86_64-{toolchain,cmake,ninja,opencv,glfw,glew,glm,nlohmann-json,doxygen}
+pacman -S mingw-w64-ucrt-x86_64-{toolchain,cmake,ninja,opencv,glfw,glew,glm,nlohmann-json,miniaudio,doxygen}
 ```
 
 Compilation (toutes plateformes) :
@@ -42,7 +42,7 @@ Les programmes se lancent depuis `build/` : les chemins par défaut (`../assets`
 ./CoursOpenCv [source] [camera.yaml] [map.json] [latence_ms] [options]
 ```
 
-`source` : numéro de caméra (`0`), périphérique (`/dev/video9` pour DroidCam), **image fixe** (`.jpg`, `.png`, `.bmp`...), fichier vidéo ou URL (caméra du Quest `http://127.0.0.1:8080/`, flux DroidCam...). `camera.yaml` peut valoir `auto` pour récupérer la calibration du casque. Par défaut : `0`, `../input_camera.yaml`, `../assets/maps/digital-screen/map.json`, 60 ms.
+`source` : numéro de caméra (`0`), périphérique (`/dev/video9` pour DroidCam), **image fixe** (`.jpg`, `.png`, `.bmp`...), fichier vidéo ou URL (caméra du Quest `http://127.0.0.1:8080/`, flux DroidCam...). `camera.yaml` peut valoir `auto` pour récupérer la calibration du casque. Par défaut : `0`, `../input_camera.yaml`, pas de map (menu, voir ci-dessous), 60 ms. Avec une map en argument, la partie démarre directement (scripts, duel) ; `''` permet de sauter l'argument pour donner la latence.
 
 | Option | Effet |
 |---|---|
@@ -56,6 +56,31 @@ Les programmes se lancent depuis `build/` : les chemins par défaut (`../assets`
 | `--donnees dir` | enregistre chaque partie jouée (tilt, notes, jugements, score) dans `dir` pour entraîner l'IA |
 | `--ia-modele dir` | l'IA (`policy.bin` + `policy.json` de `tools/train.py`) joue à la place du tilt ; `REVA_IA_DEBUG=1` affiche ses actions |
 | `--spectateur` | avec `--ia-modele` : sans caméra, feuille virtuelle penchée par l'IA sur fond VR ; seul argument : la map |
+
+### Menu : options, map, mode
+
+Sans map en argument, le jeu s'ouvre sur un menu affiché dans la fenêtre et dans le casque : **Démarrer → choix de la map** (→ choix du mode, seulement si la map en a plusieurs), **Options**, **Quitter**. On s'y déplace au clavier : `↑`/`↓` pour choisir, `Entrée` ou `→` pour valider, `Retour arrière` ou `←` pour revenir. On peut aussi pencher la feuille une fois le neutre calibré : haut/bas pour choisir, droite pour valider, gauche pour revenir. Avec le casque (`--casque`), le plus simple est d'utiliser les **manettes du Quest** : stick haut/bas pour choisir, `A`/`X` ou la gâchette pour valider, `B`/`Y` pour revenir. Le bouton menu de la manette gauche ramène au menu en jeu, et `A`/`X` rejoue en fin de partie. Ça marche même si la feuille est mal détectée. En jeu, `M` ramène au menu.
+
+**Options → Contrôle** : *Inclinaison* (par défaut : être penché du bon côté quand la note arrive) ou *Tap + retour* (entrer dans la direction au bon moment puis revenir au neutre). En jeu, `H` change aussi de contrôle, et l'option suit.
+
+Le menu liste le dossier `assets/maps` (code : `game/mapCatalog.hpp`, `game/menu.hpp`) :
+
+- **un fichier `.json` à la racine** ou **un dossier avec `map.json`** : une map avec un seul mode, *Normal*. Son titre est le champ `"title"` du chart, sinon le nom du fichier ;
+- **un dossier avec `info.json`** : un titre et des modes explicites. Un mode est un chart (fichier de notes, chemin relatif au dossier), avec en option une approche imposée. C'est là qu'on ajoutera les modes plus tard :
+
+```json
+{
+  "title": "Ma musique",
+  "modes": [
+    {"name": "Normal", "chart": "map.json"},
+    {"name": "Facile", "chart": "easy.json", "approach_s": 3.0}
+  ]
+}
+```
+
+Pour ajouter une map, il suffit de déposer son dossier (ou son `.json`) dans `assets/maps`. Un chart cité par un `info.json` n'apparaît pas une seconde fois comme map à part. `{"hidden": true}` masque un dossier : c'est le cas de `digital-scream` (le chart facile de DIGITAL SCREAM, gardé pour les outils IA). Le HUD n'affiche que l'ASCII : les accents des titres sont retirés.
+
+Les raccourcis lettres suivent la disposition du clavier (AZERTY compris) : `Q` quitte, `M` ouvre le menu, etc., d'après la lettre imprimée sur la touche.
 
 ### Mode duel (deux joueurs)
 
@@ -114,6 +139,7 @@ En cas d'erreur fatale, le programme affiche un message et sort avec un code pro
 | Touche | Action |
 |---|---|
 | `Échap` | quitter |
+| `M` | retour au menu (choix du mode de la map jouée) |
 | `Espace` | pause / reprise (avec décompte) |
 | `R` | recommencer |
 | `H` | changer de mode (position / tap + retour), relance la map |

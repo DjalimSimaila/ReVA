@@ -25,6 +25,8 @@ namespace reva::net {
   bool sendAll(socket_t s, const void* data, size_t len);
   /// Nombre d'octets lus (0 = connexion fermée, <0 = erreur)
   int recvSome(socket_t s, void* buf, size_t len);
+  /// Comme recvSome, sans attendre : -2 s'il n'y a rien à lire pour l'instant.
+  int recvReady(socket_t s, void* buf, size_t len);
 
   /// UDP local (mode duel) : socket non bloquant lié à 127.0.0.1:port. BAD_SOCKET si le
   /// port est pris.

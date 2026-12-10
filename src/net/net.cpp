@@ -88,6 +88,21 @@ namespace reva::net {
     return (int)::recv(s, (char*)buf, (int)len, 0);
   }
 
+  int recvReady(socket_t s, void* buf, size_t len) {
+    fd_set set;
+    FD_ZERO(&set);
+#ifdef _WIN32
+    FD_SET((SOCKET)s, &set);
+#else
+    FD_SET(s, &set);
+#endif
+    timeval zero{0, 0};
+    const int r = ::select((int)s + 1, &set, nullptr, nullptr, &zero);
+    if (r < 0) return -1;
+    if (r == 0) return -2;  // rien à lire
+    return recvSome(s, buf, len);
+  }
+
   socket_t udpBindLocal(int port) {
     ensureInit();
     socket_t s = (socket_t)socket(AF_INET, SOCK_DGRAM, 0);

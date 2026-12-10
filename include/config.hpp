@@ -71,7 +71,8 @@ namespace config {
   ///@{
   constexpr const char* DEFAULT_SOURCE = "0";
   constexpr const char* DEFAULT_CAMERA_YAML = "../input_camera.yaml";
-  constexpr const char* DEFAULT_MAP = "../assets/maps/digital-screen/map.json";
+  /// Dossier parcouru par le menu (voir game/mapCatalog.hpp) quand aucune map n'est donnée.
+  constexpr const char* MAPS_DIR = "../assets/maps";
   constexpr const char* DEFAULT_LATENCY_MS = "60";
   ///@}
 

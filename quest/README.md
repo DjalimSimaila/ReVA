@@ -110,6 +110,13 @@ sous les notes dans l'image du jeu. `V 0` (ou la déconnexion du PC) ramène le 
 La skybox est copiée dans `Assets/ReVA/Resources/` et importée en cubemap à chaque build
 (`ReVAProjectSetup.ImportSkybox`, menu **ReVA > 3**) : il faut donc reconstruire l'APK.
 
+**Manettes → menu du PC** : `SheetPoseReceiver` lit les manettes (OpenXR, profil Oculus
+Touch) et renvoie chaque appui au PC sur la même connexion (`K U`, `K D`, `K L`, `K R`,
+`K E`, `K B`, `K M`). Le PC s'en sert dans son menu : stick haut/bas pour choisir, `A`/`X`
+ou la gâchette pour valider, `B`/`Y` pour revenir, bouton menu de la manette gauche pour
+revenir au menu en jeu. La case *Send Controller Buttons* de l'objet ReVA désactive cet
+envoi. Il faut reconstruire l'APK pour en profiter.
+
 ## Ajouter la 3D du jeu
 
 Ouvrir `quest/ReVAQuest` dans Unity Hub (*Add → Add project from disk*), scène

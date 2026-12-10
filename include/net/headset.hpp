@@ -41,6 +41,12 @@ namespace reva {
   ///   S <i>                                jouer le son i
   /// @endverbatim
   /// A, W et S partent tous, dans l'ordre (file) ; C est remplacé par le plus récent.
+  ///
+  /// Dans l'autre sens, le casque envoie les boutons de ses manettes (une ligne chacun) :
+  /// @verbatim
+  ///   K <U|D|L|R|E|B|M>   haut, bas, gauche, droite, valider (A/X, gâchette),
+  ///                       retour (B/Y), menu (bouton menu de la manette gauche)
+  /// @endverbatim
   class HeadsetLink {
     public:
       /// address : "ip" ou "ip:port" (port 8081 par défaut)
@@ -61,6 +67,8 @@ namespace reva {
       bool connected() const { return isConnected; }
       /// Vrai une fois après chaque (re)connexion : renvoyer les fichiers son.
       bool takeConnected() { return justConnected.exchange(false); }
+      /// Boutons des manettes reçus depuis le dernier appel (lettres du message K).
+      std::string takeButtons();
 
     private:
       void run();
@@ -78,6 +86,7 @@ namespace reva {
       bool hasMirror = false;
       std::string reliable;  ///< file : fichiers son, événements
       std::string clock;     ///< dernière horloge pas encore envoyée
+      std::string buttons;   ///< boutons reçus du casque, pas encore lus (sous mtx)
       std::atomic<bool> justConnected{false};
       std::atomic<bool> stop{false};
       std::atomic<bool> isConnected{false};
