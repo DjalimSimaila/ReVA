@@ -1391,6 +1391,14 @@ void glCubeSetGame(const reva::RhythmGame* game, const reva::TiltDetector* tilt,
   gameNow = nowSec;
 }
 
+void glSetWindowTitle(const std::string& title) {
+  if (window) glfwSetWindowTitle(window, title.c_str());
+}
+
+void glSetWindowPos(int x, int y) {
+  if (window) glfwSetWindowPos(window, x, y);
+}
+
 bool glCubeInit(const CameraParams& cam, cv::Size size) {
   if (!glfwInit()) {
     std::cerr << "Impossible d'initialiser GLFW" << std::endl;

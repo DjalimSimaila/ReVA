@@ -52,6 +52,14 @@ namespace reva {
       void togglePause(double now);
       void restart();
 
+      /// Duel : la partie ne démarre qu'à la date convenue avec l'adversaire (startAt,
+      /// horloge monotone) ; avant, la session reste calibrée et attend au portillon.
+      void setGated(bool gated) { gated_ = gated; }
+      void setStartAt(double t) { startAt_ = t; }
+      /// Vrai quand tout est prêt (feuille vue, calibrée) et que seul le départ manque.
+      bool waitingAtGate() const { return gated_ && phase_ == Calibrate && found_ && calibrated_; }
+      double startAt() const { return startAt_; }
+
       Phase phase() const { return phase_; }
       const GameClock& clock() const { return clock_; }
       double songTime(double now) const;
@@ -71,6 +79,8 @@ namespace reva {
       double lastFound_ = 0.0;     ///< dernière image avec la feuille
       double foundSince_ = 0.0;    ///< début de la détection continue
       double latency_ = 0.0;
+      bool gated_ = false;
+      double startAt_ = -1.0;  ///< départ commun, -1 : pas encore convenu
   };
 
 }

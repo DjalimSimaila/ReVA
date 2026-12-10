@@ -10,8 +10,13 @@
 #include <vector>
 
 #include "ai/policy.hpp"
+#include <chrono>
+#include <thread>
+
+#include "game/duel.hpp"
 #include "game/lanes.hpp"
 #include "game/session.hpp"
+#include "net/duelLink.hpp"
 #include "pose/pose.hpp"
 #include "pose/tilt.hpp"
 
@@ -502,6 +507,83 @@ static void testTiltFeed() {
         taps[2].press && taps[2].dir == 1);
 }
 
+static void testDuel() {
+  using namespace reva;
+  // Message : aller-retour exact, rejet des lignes invalides.
+  DuelState a;
+  a.player = 2; a.ready = true; a.startAt = 1234.5; a.score = 4200; a.combo = 17; a.hp = 63;
+  a.judged = 20; a.total = 40; a.finished = false; a.failed = true;
+  DuelState b;
+  CHECK(decodeDuel(encodeDuel(a), b));
+  CHECK(b.player == 2 && b.ready && std::fabs(b.startAt - 1234.5) < 1e-6 && b.score == 4200 &&
+        b.combo == 17 && b.hp == 63 && b.judged == 20 && b.total == 40 && !b.finished && b.failed);
+  CHECK(!decodeDuel("n'importe quoi", b) && !decodeDuel("REVADUEL 1 3 0 0 0 0 0 0 0 0 0", b));
+
+  // Départ : l'hôte fixe now + 3 s quand les deux sont prêts ; l'autre adopte cette date.
+  DuelSync host(1), guest(2);
+  DuelState hostSays, guestSays;
+  hostSays.player = 1; guestSays.player = 2;
+  double now = 500.0;
+  CHECK(host.update(true, nullptr, now) < 0);            // pas d'adversaire vu
+  CHECK(host.update(true, &guestSays, now) < 0);         // l'autre n'est pas prêt
+  guestSays.ready = true;
+  const double start = host.update(true, &guestSays, now);
+  CHECK(std::fabs(start - (now + DuelSync::countdown)) < 1e-9);
+  hostSays.ready = true; hostSays.startAt = start;
+  CHECK(guest.update(true, &hostSays, now + 0.05) == start);
+  CHECK(host.update(true, &guestSays, now + 1.0) == start);  // la date ne bouge plus
+  // Une date déjà passée (partie précédente) n'est pas adoptée ; sortir du portillon remet à zéro.
+  DuelSync late(2);
+  CHECK(late.update(true, &hostSays, start + 1.0) < 0);
+  CHECK(host.update(false, &guestSays, now + 2.0) < 0 && host.startAt() < 0);
+
+  // Résultat : l'échec perd, sinon le meilleur score ; Pending tant que l'un joue.
+  DuelState me, other;
+  me.score = 100; other.score = 200;
+  CHECK(duelResult(me, other) == DuelResult::Pending);
+  me.finished = other.finished = true;
+  CHECK(duelResult(me, other) == DuelResult::Loss);
+  me.score = 200;
+  CHECK(duelResult(me, other) == DuelResult::Draw);
+  other.failed = true; other.finished = false; me.score = 50;
+  CHECK(duelResult(me, other) == DuelResult::Win);
+
+  // Liaison UDP : deux joueurs dans ce processus, chacun reçoit l'état de l'autre.
+  DuelLink p1(1, 47310), p2(2, 47310);
+  CHECK(p1.ok() && p2.ok());
+  CHECK(!DuelLink(1, 47310).ok());  // port déjà pris
+  DuelState s1; s1.player = 1; s1.score = 777;
+  p1.send(s1);
+  bool got = false;
+  for (int i = 0; i < 100 && !got; ++i) {
+    got = p2.poll(10.0);
+    if (!got) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  CHECK(got && p2.peer().player == 1 && p2.peer().score == 777);
+  CHECK(p2.peerAlive(11.0) && !p2.peerAlive(13.0) && !p1.hasPeer());
+  p2.send(p2.peer());  // un état « du joueur 1 » renvoyé : ignoré (pas notre propre numéro)
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  CHECK(!p2.poll(20.0));
+
+  // Portillon de la session : prête mais sans date, elle attend ; au départ commun, Play.
+  using S = GameSession;
+  RhythmGame g({{1.0, 0, false}}, 1.5, RhythmGame::Tap);
+  S s(g);
+  s.setGated(true);
+  double t = 900.0;
+  for (int i = 0; i < 20; ++i) { t += 0.02; s.onTracking(true, true, t); s.update(t); }
+  CHECK(s.phase() == S::Calibrate && s.waitingAtGate());
+  s.setStartAt(t + 1.0);
+  for (int i = 0; i < 20; ++i) { t += 0.02; s.onTracking(true, true, t); s.update(t); }
+  CHECK(s.phase() == S::Calibrate);  // pas encore l'heure
+  for (int i = 0; i < 40; ++i) { t += 0.02; s.onTracking(true, true, t); s.update(t); }
+  CHECK(s.phase() == S::Play && !s.waitingAtGate());
+  // Le temps musical est calé sur la date commune : -lead-in à startAt.
+  CHECK(std::fabs(s.songTime(900.0 + 0.02 * 20 + 1.0 + 0.02 * 20 + 0.0) - (-S::leadIn)) < 0.9);
+  s.restart();
+  CHECK(s.phase() == S::WaitSheet && s.startAt() < 0 && !s.waitingAtGate());
+}
+
 int main() {
   testCalibrationScale();
   testLanes();
@@ -514,6 +596,7 @@ int main() {
   testSession();
   testPolicy();
   testTiltFeed();
+  testDuel();
   if (failures == 0) std::printf("OK\n");
   return failures ? 1 : 0;
 }

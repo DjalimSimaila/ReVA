@@ -5,6 +5,7 @@
   #include <ws2tcpip.h>
 #else
   #include <arpa/inet.h>
+  #include <fcntl.h>
   #include <netdb.h>
   #include <netinet/in.h>
   #include <netinet/tcp.h>
@@ -85,6 +86,41 @@ namespace reva::net {
 
   int recvSome(socket_t s, void* buf, size_t len) {
     return (int)::recv(s, (char*)buf, (int)len, 0);
+  }
+
+  socket_t udpBindLocal(int port) {
+    ensureInit();
+    socket_t s = (socket_t)socket(AF_INET, SOCK_DGRAM, 0);
+    if (s == BAD_SOCKET) return s;
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((unsigned short)port);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (bind(s, (const sockaddr*)&addr, sizeof(addr)) != 0) {
+      closeSocket(s);
+      return BAD_SOCKET;
+    }
+#ifdef _WIN32
+    u_long nonBlocking = 1;
+    ioctlsocket((SOCKET)s, FIONBIO, &nonBlocking);
+#else
+    fcntl(s, F_SETFL, fcntl(s, F_GETFL, 0) | O_NONBLOCK);
+#endif
+    return s;
+  }
+
+  bool udpSendLocal(socket_t s, int port, const void* data, size_t len) {
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((unsigned short)port);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    return ::sendto(s, (const char*)data, (int)len, 0, (const sockaddr*)&addr, sizeof(addr)) ==
+           (int)len;
+  }
+
+  int udpRecv(socket_t s, void* buf, size_t len) {
+    const int n = (int)::recvfrom(s, (char*)buf, (int)len, 0, nullptr, nullptr);
+    return n > 0 ? n : 0;
   }
 
   bool parseHttpUrl(const std::string& url, std::string& host, int& port, std::string& path) {

@@ -19,6 +19,9 @@ namespace reva {
 }
 
 bool glCubeInit(const CameraParams& cam, cv::Size size);
+/// Titre et position de la fenêtre (duel : une fenêtre par joueur, côte à côte).
+void glSetWindowTitle(const std::string& title);
+void glSetWindowPos(int x, int y);
 bool glCubeDraw(bool found, const cv::Mat& rvec, const cv::Mat& tvec);
 void glCubeClose();
 

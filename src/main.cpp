@@ -29,9 +29,11 @@
 #include "errors.hpp"
 #include "ai/policy.hpp"
 #include "game/dataset.hpp"
+#include "game/duel.hpp"
 #include "game/game.hpp"
 #include "game/mapLoader.hpp"
 #include "game/session.hpp"
+#include "net/duelLink.hpp"
 #include "net/headset.hpp"
 #include "net/mjpeg_stream.hpp"
 #include "pose/trackingThread.hpp"
@@ -159,6 +161,9 @@ void printUsage() {
       "  --son-pc             garde le son sur le PC avec --casque\n"
       "  --donnees dir        enregistre chaque partie (tilt, notes, score) pour l'IA\n"
       "  --ia-modele dir      l'IA joue a la place du tilt (dir : policy.bin + policy.json)\n"
+      "  --duel 1|2           duel : cette instance est le joueur 1 ou 2 ; lancer l'autre\n"
+      "                       instance avec l'autre numero (depart commun, scores echanges)\n"
+      "  --duel-port n        port de base de la liaison locale du duel (47100)\n"
       "  --spectateur         avec --ia-modele : sans camera, feuille virtuelle penchee par\n"
       "                       l'IA sur fond VR. Seul argument : la map.\n"
       "  -h, --help           cette aide\n";
@@ -172,6 +177,7 @@ int run(int argc, char* argv[]) {
   std::vector<std::string> args;
   std::string headsetAddr, recordPath, datasetDir, aiModelDir;
   bool keepPcSound = false, fpsAtStart = false, vrAtStart = false, spectator = false;
+  int duelPlayer = 0, duelPort = 47100;
   int forceAr = -1, forceMirror = -1;  // -1 : automatique
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
@@ -181,6 +187,8 @@ int run(int argc, char* argv[]) {
     else if ((a == "--donnees" || a == "--dataset") && i + 1 < argc) datasetDir = argv[++i];
     else if (a == "--ia-modele" && i + 1 < argc) aiModelDir = argv[++i];
     else if (a == "--spectateur") spectator = true;
+    else if (a == "--duel" && i + 1 < argc) duelPlayer = std::atoi(argv[++i]);
+    else if (a == "--duel-port" && i + 1 < argc) duelPort = std::atoi(argv[++i]);
     else if (a == "--fps") fpsAtStart = true;
     else if (a == "--vr") vrAtStart = true;
     else if (a == "--ra") forceAr = 1;
@@ -195,6 +203,8 @@ int run(int argc, char* argv[]) {
     else args.push_back(a);
   }
   namespace cfg = reva::config;
+  if (duelPlayer != 0 && duelPlayer != 1 && duelPlayer != 2)
+    throw reva::Error("--duel attend 1 ou 2");
   if (spectator && aiModelDir.empty())
     throw reva::Error("--spectateur demande --ia-modele");
   // Spectateur : ni source ni calibration, le seul argument est la map.
@@ -238,8 +248,12 @@ int run(int argc, char* argv[]) {
   CameraParams cam;
   cv::Size frameSize(1280, 720);
   if (spectator) {
-    // Caméra virtuelle sans distorsion (~65° de champ horizontal).
-    cam.K = (cv::Mat_<double>(3, 3) << 1000, 0, 640, 0, 1000, 360, 0, 0, 1);
+    // Caméra virtuelle sans distorsion (~65° de champ horizontal). Duel : fenêtre plus
+    // petite pour que les deux tiennent côte à côte sur un écran 1920 px.
+    if (duelPlayer) frameSize = cv::Size(940, 529);
+    const double f = 1000.0 * frameSize.width / 1280.0;
+    cam.K = (cv::Mat_<double>(3, 3) << f, 0, frameSize.width / 2.0, 0, f, frameSize.height / 2.0,
+             0, 0, 1);
     cam.dist = cv::Mat::zeros(1, 5, CV_64F);
   } else {
     vision = std::make_unique<reva::VisionProcessor>(source, camPath, mirrored);
@@ -249,6 +263,10 @@ int run(int argc, char* argv[]) {
   if (!glCubeInit(cam, frameSize))
     throw reva::GraphicsError("Impossible d'initialiser OpenGL (GLFW/GLEW).");
   glSetMirror(headset != nullptr);
+  if (duelPlayer) {
+    glSetWindowTitle("Reva - duel, joueur " + std::to_string(duelPlayer));
+    glSetWindowPos(10 + (duelPlayer - 1) * (frameSize.width + 20), 40);
+  }
   if (!glRhythmInit()) {
     glCubeClose();
     throw reva::GraphicsError("Impossible de charger les textures du jeu (../assets).");
@@ -265,6 +283,25 @@ int run(int argc, char* argv[]) {
 
   reva::RhythmGame game(beatmap.notes, beatmap.approach);
   reva::GameSession session(game);
+  // Duel : liaison locale avec l'autre instance et départ commun.
+  std::unique_ptr<reva::DuelLink> duel;
+  reva::DuelSync duelSync(duelPlayer);
+  reva::DuelState duelMe;
+  double duelNextSend = 0.0;
+  if (duelPlayer) {
+    duel = std::make_unique<reva::DuelLink>(duelPlayer, duelPort);
+    if (!duel->ok())
+      throw reva::Error("Duel : port " + std::to_string(duelPort + duelPlayer - 1) +
+                        " deja pris (une autre instance du joueur " +
+                        std::to_string(duelPlayer) + " ?)");
+    session.setGated(true);
+    duelMe.player = duelPlayer;
+    duelMe.total = (int)beatmap.notes.size() + (int)std::count_if(
+        beatmap.notes.begin(), beatmap.notes.end(), [](const reva::Note& n) { return n.isHold(); });
+    std::cout << "Duel : joueur " << duelPlayer << ", liaison locale sur le port "
+              << duelPort + duelPlayer - 1 << ". Lance l'autre instance avec --duel "
+              << (duelPlayer == 1 ? 2 : 1) << std::endl;
+  }
   // IA (--ia-modele) : remplace le tilt du joueur ; le clavier reste actif.
   reva::TiltPolicy policy;
   reva::TiltDetector aiTilt;
@@ -288,6 +325,9 @@ int run(int argc, char* argv[]) {
   };
   reva::GameSession::Phase prevPhase = session.phase();
   reva::AudioPlayer audio;
+  // Duel : une seule musique sur le PC (celle du joueur 1) ; le joueur 2 l'entend dans son
+  // casque ou pas du tout.
+  if (duelPlayer == 2 && !headset) audio.setVolume(0.f);
   double audioOffset = beatmap.audioOffset;
   if (beatmap.audio.empty() || !audio.loadMusic(beatmap.audio)) {
     audio.useMetronome(beatmap.bpm);
@@ -373,11 +413,13 @@ int run(int argc, char* argv[]) {
       std::cout << "Mode : " << modeName(game) << std::endl;
       endRecording("restarted");
       session.restart();
+      duelSync.reset();
       seenHits = seenMisses = 0;
     }
     if (glRhythmPollReset()) {
       endRecording("restarted");
       session.restart();
+      duelSync.reset();
       seenHits = seenMisses = 0;
     }
 
@@ -446,6 +488,13 @@ int run(int argc, char* argv[]) {
     while (glRhythmPollTap(&dir, &press)) {
       if (press) session.tap(dir, now, 0.0, Session::Keyboard);
       else session.release(dir, now, 0.0, Session::Keyboard);
+    }
+    // Duel : état de l'adversaire, départ commun (avant session.update qui le consomme).
+    if (duel) {
+      duel->poll(now);
+      const double startAt = duelSync.update(session.waitingAtGate(),
+                                             duel->hasPeer() ? &duel->peer() : nullptr, now);
+      if (startAt >= 0.0) session.setStartAt(startAt);
     }
     session.update(now);
 
@@ -532,15 +581,51 @@ int run(int argc, char* argv[]) {
 
     // 6) Panneau FPS (touche F) : fenêtre et image du casque.
     ++fps.render;
-    if (fps.update(now, tracking ? tracking->capturedFrames() : 0, headset != nullptr) && showFps)
-      glSetInfo(fps.lines);
+    fps.update(now, tracking ? tracking->capturedFrames() : 0, headset != nullptr);
+
+    // 6b) Duel : annonce notre état (30 Hz), panneau adversaire (fenêtre et casque).
+    reva::DuelState peerState;
+    peerState.player = duelPlayer == 1 ? 2 : 1;
+    bool peerAlive = false;
+    if (duel) {
+      if (duel->hasPeer()) peerState = duel->peer();
+      peerAlive = duel->peerAlive(now);
+      const Session::Phase ph = session.phase();
+      duelMe.ready = session.waitingAtGate();
+      duelMe.startAt = duelPlayer == 1 ? duelSync.startAt() : -1.0;
+      duelMe.score = game.score();
+      duelMe.combo = game.combo();
+      duelMe.hp = game.hp();
+      duelMe.judged = game.judgedCount();
+      duelMe.finished = ph == Session::Finished;
+      duelMe.failed = ph == Session::Failed;
+      if (now >= duelNextSend) {
+        duel->send(duelMe);
+        duelNextSend = now + 1.0 / 30.0;
+      }
+    }
+    std::vector<std::string> info;
+    if (duel) info = reva::duelInfoLines(duelMe, peerState, peerAlive);
+    if (showFps) info.insert(info.end(), fps.lines.begin(), fps.lines.end());
+    glSetInfo(info);
 
     // 7) Rendu (et image miroir pour le casque, relue à la prochaine boucle)
     glRhythmSetView(approach, wideView);
     // Flèche centrale et directions appuyées : celles de l'IA quand elle joue.
     glCubeSetGame(&game, policy.loaded() ? &aiTilt : &last.tilt, last.sheet,
                   session.songTime(now));
-    glSetHud(hudFor(session, game, last, now));
+    std::vector<std::string> hud = hudFor(session, game, last, now);
+    if (duel) {
+      const Session::Phase ph = session.phase();
+      const bool waiting = session.waitingAtGate();
+      const std::vector<std::string> extra = reva::duelHudLines(
+          waiting, duelSync.startAt() >= 0.0 ? duelSync.startAt() - now : -1.0, peerAlive,
+          ph == Session::Finished || ph == Session::Failed, reva::duelResult(duelMe, peerState),
+          duelMe, peerState);
+      if (waiting) hud = extra;
+      else hud.insert(hud.begin(), extra.begin(), extra.end());
+    }
+    glSetHud(hud);
     if (!glCubeDraw(last.found, last.rvec, last.tvec)) break;
   }
 

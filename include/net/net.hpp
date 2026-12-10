@@ -26,6 +26,14 @@ namespace reva::net {
   /// Nombre d'octets lus (0 = connexion fermée, <0 = erreur)
   int recvSome(socket_t s, void* buf, size_t len);
 
+  /// UDP local (mode duel) : socket non bloquant lié à 127.0.0.1:port. BAD_SOCKET si le
+  /// port est pris.
+  socket_t udpBindLocal(int port);
+  /// Envoie un datagramme à 127.0.0.1:port.
+  bool udpSendLocal(socket_t s, int port, const void* data, size_t len);
+  /// Lit un datagramme s'il y en a un : nombre d'octets, 0 si rien à lire.
+  int udpRecv(socket_t s, void* buf, size_t len);
+
   /// Découpe "http://host:port/chemin" (port 80 par défaut)
   bool parseHttpUrl(const std::string& url, std::string& host, int& port, std::string& path);
 
