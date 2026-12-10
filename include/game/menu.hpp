@@ -3,7 +3,7 @@
  * @brief Menu de départ : écran titre (Démarrer, Options, Quitter) -> choix de la map ->
  *        choix du mode (seulement si la map en propose plusieurs).
  *
- * Logique pure (ni OpenGL ni clavier) : main traduit les touches et les inclinaisons en
+ * Logique pure (ni OpenGL ni clavier) : main traduit les touches et les boutons des manettes en
  * up/down/confirm/back et affiche lines() dans le HUD.
  */
 #ifndef MENU_HPP

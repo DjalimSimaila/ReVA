@@ -531,16 +531,14 @@ int run(int argc, char* argv[]) {
     session.setLatency(latency);
     using Session = reva::GameSession;
     if (inMenu) {
-      // Flèches ou inclinaison de la feuille : haut/bas choisir, droite valider, gauche
-      // retour. Entrée / Retour arrière aussi.
+      // Flèches (haut/bas choisir, droite valider, gauche retour), Entrée / Retour arrière
+      // et manettes du casque. Pas d'inclinaison : la feuille peut être mal détectée.
       std::vector<int> moves;
       int keyDir;
       bool keyPress;
       while (glRhythmPollTap(&keyDir, &keyPress))
         if (keyPress) moves.push_back(keyDir);
-      if (tracking)
-        for (const reva::TapEvent& t : tracking->takeTaps())
-          if (t.press) moves.push_back(t.dir);
+      if (tracking) tracking->takeTaps();  // ignorés, mais vidés pour ne pas s'accumuler
       for (char c : pad) {  // manette : stick haut/bas, A/X valider, B/Y retour
         if (c == 'U') moves.push_back(0);
         else if (c == 'D') moves.push_back(1);
@@ -716,10 +714,6 @@ int run(int argc, char* argv[]) {
     std::vector<std::string> hud = inMenu ? menu.lines() : hudFor(session, game, last, now);
     if (inMenu && headset && headset->connected())
       hud.push_back("Manette : stick choisir   A/X valider   B/Y retour");
-    if (inMenu && tracking)  // navigation à l'inclinaison (utile dans le casque)
-      hud.push_back(!last.found ? "Montre la feuille pour choisir en l'inclinant"
-                    : !last.tilt.calibrated() ? "Tiens la feuille immobile..."
-                    : "Feuille : penche-la pour choisir");
     if (duel && !inMenu) {
       const Session::Phase ph = session.phase();
       const bool waiting = session.waitingAtGate();
