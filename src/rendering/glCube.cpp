@@ -196,7 +196,6 @@ double viewApproach = 2.0;
 bool viewWide = true;
 // Projection x vue des sprites du jeu : la caméra (fenêtre) ou la vue de dessus (miroir).
 glm::mat4 drawVP(1.f);
-const float LANE_MAX = 2000.f;    // longueur maximale d'un couloir (mm)
 // Couleur dominante des flèches Arrow-note/<dir>.png.
 const glm::vec3 DIR_COLOR[4] = {
     {0.96f, 0.70f, 0.34f}, {0.31f, 0.80f, 0.89f}, {0.78f, 0.35f, 0.68f}, {0.78f, 0.35f, 0.68f}};
@@ -1051,10 +1050,9 @@ bool glRhythmInit() {
   return ok;
 }
 
-// Couche jeu (sprites dans le repère feuille), vue à travers drawVP. reach : longueur
-// lissée des couloirs, propre à chaque vue (fenêtre ou miroir du casque).
+// Couche jeu (sprites dans le repère feuille), vue à travers drawVP.
 static void drawRhythmLayer(const reva::RhythmGame& game, const reva::TiltDetector* tilt,
-                     double nowSec, const std::array<bool, 4>& keys, float reach[4]) {
+                     double nowSec, const std::array<bool, 4>& keys) {
   // Mise en page en millimètres dans le repère feuille aligné écran. Les bords sont
   // à ±sheetW_/2 et ±sheetH_/2 : les couloirs suivent donc le portrait/paysage.
   const float halfW = sheetW_ * 0.5f;
@@ -1096,24 +1094,14 @@ static void drawRhythmLayer(const reva::RhythmGame& game, const reva::TiltDetect
     }
   }
 
-  // Couloirs : chaque note part du bord de l'IMAGE dans la direction de son côté
-  // (prolongement de l'axe de la feuille), juste hors champ, puis glisse dans le plan
-  // de la feuille jusqu'au centre. Longueurs lissées : la pose qui tremble ne les fait
-  // pas sauter.
-  const glm::mat4 mvp = drawVP;
-  auto visible = [&](float x, float y) {
-    const glm::vec4 c = mvp * glm::vec4(x, y, 0.f, 1.f);
-    if (c.w <= 0.f) return false;
-    return std::fabs(c.x / c.w) <= 1.f && std::fabs(c.y / c.w) <= 1.f;
-  };
-  for (int d = 0; d < 4; ++d) {
-    const float edge = reva::laneEdge(d, halfW, halfH);
-    const float target = viewWide
-        ? reva::viewReach(d, edge, 5.f, LANE_MAX, visible) + NOTE_SIZE * 0.6f
-        : edge + 20.f;
-    reach[d] = reach[d] <= 0.f || std::fabs(target - reach[d]) > 400.f
-        ? target : reach[d] + 0.1f * (target - reach[d]);
-  }
+  // Couloirs : longueur FIXE en mm, identique pour les 4 directions, donc vitesse de
+  // note constante. (La calculer d'après le bord de l'image la faisait varier avec la
+  // perspective : en penchant la feuille, un côté ralentissait et l'opposé accélérait.)
+  // Vue courte : départ juste après le bord de la feuille.
+  const float WIDE_REACH = 300.f;  // tient dans la zone envoyée au casque (3 x la feuille)
+  float reach[4];
+  for (int d = 0; d < 4; ++d)
+    reach[d] = viewWide ? WIDE_REACH : reva::laneEdge(d, halfW, halfH) + 20.f;
 
   // 0) Rails : points lumineux du bord de la feuille au bord de l'image.
   if (viewWide) {
@@ -1217,9 +1205,8 @@ static void drawRhythmLayer(const reva::RhythmGame& game, const reva::TiltDetect
 void glRhythmDraw(const reva::RhythmGame& game, const reva::TiltDetector* tilt,
                   double nowSec, const std::array<bool, 4>& keys) {
   if (!rhythmReady || !hasPose) return;
-  static float screenReach[4] = {0.f, 0.f, 0.f, 0.f};
   drawVP = proj * lastModelView;
-  drawRhythmLayer(game, tilt, nowSec, keys, screenReach);
+  drawRhythmLayer(game, tilt, nowSec, keys);
 }
 
 // --- Miroir pour le casque -------------------------------------------------------
@@ -1275,7 +1262,6 @@ static void renderMirror(int winW, int winH) {
   glClearColor(0.f, 0.f, 0.f, 0.f);  // transparent : le casque voit la vraie feuille
   glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
-  static float mirrorReach[4] = {0.f, 0.f, 0.f, 0.f};
   drawVP = glm::ortho(-regionW / 2, regionW / 2, -regionH / 2, regionH / 2, -100.f, 100.f);
   std::array<bool, 4> keys;
   glRhythmKeyStates(keys);
@@ -1288,7 +1274,7 @@ static void renderMirror(int winW, int winH) {
     glDisable(GL_DEPTH_TEST);
     drawRect(0.f, 0.f, 0.f, sheetW_, sheetH_, SHEET_COLOR);
   }
-  if (gamePtr) drawRhythmLayer(*gamePtr, tiltPtr, gameNow, keys, mirrorReach);  // menu : HUD seul
+  if (gamePtr) drawRhythmLayer(*gamePtr, tiltPtr, gameNow, keys);  // menu : HUD seul
   drawHud(winW, winH);
   drawInfo(w, h);
 
