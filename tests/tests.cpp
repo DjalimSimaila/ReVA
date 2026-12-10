@@ -5,6 +5,7 @@
 #include "cv_compat.hpp"  // calib3d (OpenCV 4) ou 3d/geometry (OpenCV 5)
 
 #include <cstdint>
+#include <filesystem>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -14,6 +15,8 @@
 #include <thread>
 
 #include "game/duel.hpp"
+#include "game/mapCatalog.hpp"
+#include "game/menu.hpp"
 #include "game/lanes.hpp"
 #include "game/session.hpp"
 #include "net/duelLink.hpp"
@@ -584,7 +587,124 @@ static void testDuel() {
   CHECK(s.phase() == S::WaitSheet && s.startAt() < 0 && !s.waitingAtGate());
 }
 
+// Catalogue : info.json (modes explicites, hidden), dossier avec map.json, .json à la
+// racine, chart cité par un info.json non listé deux fois.
+static void testMapCatalog() {
+  namespace fs = std::filesystem;
+  const fs::path root = fs::temp_directory_path() / "reva_test_maps";
+  fs::remove_all(root);
+  for (const char* d : {"a", "b", "c", "h"}) fs::create_directories(root / d);
+  const char* chart = "{\"notes\": [{\"t\": 1000, \"dir\": 0}]}";
+  std::ofstream(root / "a" / "map.json") << chart;
+  std::ofstream(root / "a" / "info.json") <<
+      "{\"title\": \"Zeta \xC3\xA9t\xC3\xA9\", \"modes\": ["
+      "{\"name\": \"Dur\", \"chart\": \"map.json\", \"approach_s\": 3},"
+      "{\"name\": \"Facile\", \"chart\": \"../c/map.json\"},"
+      "{\"name\": \"Absent\", \"chart\": \"nope.json\"}]}";
+  std::ofstream(root / "b" / "map.json") << "{\"title\": \"Beta\", \"notes\": []}";
+  std::ofstream(root / "c" / "map.json") << chart;
+  std::ofstream(root / "h" / "map.json") << chart;
+  std::ofstream(root / "h" / "info.json") << "{\"hidden\": true}";
+  std::ofstream(root / "solo.json") << chart;
+  std::ofstream(root / "notes.txt") << "pas une map";
+
+  const std::vector<reva::MapEntry> maps = reva::scanMaps(root.string());
+  CHECK(maps.size() == 3);  // Beta, solo, Zeta (c est un mode de Zeta, h masqué)
+  if (maps.size() == 3) {
+    CHECK(maps[0].title == "Beta");
+    CHECK(maps[0].modes.size() == 1 && maps[0].modes[0].name == "Normal");
+    CHECK(maps[1].title == "solo");
+    CHECK(maps[2].title == "Zeta ete");
+    CHECK(maps[2].modes.size() == 2);  // le chart absent est ignoré
+    if (maps[2].modes.size() == 2) {
+      CHECK(maps[2].modes[0].approach == 3.0);
+      CHECK(maps[2].modes[1].chart.find("c/map.json") != std::string::npos);
+      CHECK(maps[2].modes[1].chart.find("..") == std::string::npos);
+    }
+  }
+  CHECK(reva::scanMaps((root / "absent").string()).empty());
+  fs::remove_all(root);
+}
+
+static void testMenu() {
+  reva::MapEntry a, b;
+  a.title = "A";
+  a.modes = reva::defaultModes("a.json");
+  a.modes.push_back(a.modes[0]);
+  a.modes[1].name = "Facile";
+  b.title = "B";
+  b.modes = reva::defaultModes("b.json");
+  reva::Menu menu({a, b});
+  CHECK(menu.screen() == reva::Menu::Title);
+  CHECK(menu.gameplay() == reva::RhythmGame::Position);  // inclinaison par défaut
+  menu.back();  // sans effet sur l'écran titre
+  CHECK(menu.screen() == reva::Menu::Title);
+
+  // Options : bascule inclinaison / tap, puis Retour.
+  menu.down();
+  CHECK(menu.confirm() == reva::Menu::None);
+  CHECK(menu.screen() == reva::Menu::Options);
+  menu.confirm();
+  CHECK(menu.gameplay() == reva::RhythmGame::Tap);
+  menu.confirm();
+  CHECK(menu.gameplay() == reva::RhythmGame::Position);
+  menu.down();
+  menu.confirm();  // Retour
+  CHECK(menu.screen() == reva::Menu::Title);
+
+  menu.up();  // Options -> Démarrer
+  CHECK(menu.confirm() == reva::Menu::None);
+  CHECK(menu.screen() == reva::Menu::Maps);
+  menu.up();  // boucle : dernière map
+  CHECK(menu.selectedMap() && menu.selectedMap()->title == "B");
+  CHECK(menu.confirm() == reva::Menu::Play);  // un seul mode : pas d'écran des modes
+  CHECK(menu.screen() == reva::Menu::Maps);
+  CHECK(menu.selectedMode() && menu.selectedMode()->chart == "b.json");
+  menu.returnToModes();
+  CHECK(menu.screen() == reva::Menu::Maps);
+
+  menu.down();  // B -> A (deux modes)
+  CHECK(menu.confirm() == reva::Menu::None);
+  CHECK(menu.screen() == reva::Menu::Modes);
+  menu.down();
+  CHECK(menu.confirm() == reva::Menu::Play);
+  CHECK(menu.selectedMode()->name == "Facile");
+  bool marked = false;
+  for (const std::string& l : menu.lines()) marked |= l == "> Facile <";
+  CHECK(marked);
+  menu.returnToModes();
+  CHECK(menu.screen() == reva::Menu::Modes);
+  menu.back();
+  menu.back();
+  CHECK(menu.screen() == reva::Menu::Title);
+  menu.up();  // Démarrer -> Quitter
+  CHECK(menu.confirm() == reva::Menu::Quit);
+
+  // Liste longue : fenêtre glissante avec "..." et curseur toujours visible.
+  std::vector<reva::MapEntry> many(20, b);
+  for (int i = 0; i < 20; ++i) many[i].title = "M" + std::to_string(i);
+  reva::Menu big(many);
+  big.confirm();
+  for (int i = 0; i < 10; ++i) big.down();
+  const std::vector<std::string> lines = big.lines(5);
+  int items = 0, dots = 0;
+  bool cursor = false;
+  for (const std::string& l : lines) {
+    if (l == "...") ++dots;
+    else if (l.size() >= 2 && l[0] == 'M') ++items;
+    cursor |= l == "> M10 <";
+  }
+  CHECK(items == 4 && cursor && dots == 2);
+
+  reva::Menu empty({});
+  empty.confirm();
+  CHECK(empty.confirm() == reva::Menu::None);  // aucune map : reste sur la liste
+  CHECK(empty.screen() == reva::Menu::Maps);
+}
+
 int main() {
+  testMapCatalog();
+  testMenu();
   testCalibrationScale();
   testLanes();
   testPositionMode();

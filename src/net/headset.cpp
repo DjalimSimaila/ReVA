@@ -76,6 +76,13 @@ namespace reva {
     wake.notify_one();
   }
 
+  std::string HeadsetLink::takeButtons() {
+    std::lock_guard<std::mutex> lock(mtx);
+    std::string out;
+    out.swap(buttons);
+    return out;
+  }
+
   void HeadsetLink::sendClock(double songTime, bool running) {
     if (!isConnected) return;
     char line[64];
@@ -129,13 +136,34 @@ namespace reva {
       justConnected = true;
 
       std::string msg;
+      std::string incoming;  // lignes du casque pas encore complètes
       cv::Mat frame;
       float fw = 0.f, fh = 0.f;
       bool sendFrame = false;
       while (!stop) {
+        // Boutons des manettes (K x), lus sans bloquer : l'attente ci-dessous est bornée.
+        char in[256];
+        int n;
+        while ((n = net::recvReady(s, in, sizeof(in))) > 0) {
+          incoming.append(in, (size_t)n);
+          size_t nl;
+          while ((nl = incoming.find('\n')) != std::string::npos) {
+            const std::string line = incoming.substr(0, nl);
+            incoming.erase(0, nl + 1);
+            if (line.size() >= 3 && line[0] == 'K' && line[1] == ' ') {
+              std::lock_guard<std::mutex> lock(mtx);
+              buttons += line[2];
+            }
+          }
+          if (incoming.size() > 4096) incoming.clear();
+        }
+        if (n == 0 || n == -1) {
+          std::cerr << "Casque : connexion perdue" << std::endl;
+          break;
+        }
         {
           std::unique_lock<std::mutex> lock(mtx);
-          wake.wait(lock, [&] {
+          wake.wait_for(lock, 20ms, [&] {
             return hasPending || hasMirror || !reliable.empty() || !clock.empty() || stop.load();
           });
           if (stop) break;
@@ -150,6 +178,7 @@ namespace reva {
           hasMirror = false;
         }
         if (sendFrame) msg += encodeMirror(frame, fw, fh);
+        if (msg.empty()) continue;  // réveil périodique : seulement lire les boutons
         const auto t0 = std::chrono::steady_clock::now();
         const bool ok = net::sendAll(s, msg.data(), msg.size());
         if (std::getenv("REVA_NET_STATS")) {

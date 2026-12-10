@@ -31,7 +31,9 @@
 #include "game/dataset.hpp"
 #include "game/duel.hpp"
 #include "game/game.hpp"
+#include "game/mapCatalog.hpp"
 #include "game/mapLoader.hpp"
+#include "game/menu.hpp"
 #include "game/session.hpp"
 #include "net/duelLink.hpp"
 #include "net/headset.hpp"
@@ -113,7 +115,7 @@ std::vector<std::string> hudFor(const reva::GameSession& s, const reva::RhythmGa
       return {"Tiens la feuille immobile",
               cv::format("%d %%", (int)(100 * r.tilt.calibrationProgress()) / 10 * 10),
               modeName(g)};
-    case S::Paused: return {"PAUSE", "Espace : reprendre"};
+    case S::Paused: return {"PAUSE", "Espace : reprendre", "M (ou bouton menu) : menu"};
     case S::Lost:   return {"Feuille perdue"};
     case S::Play:
       if (s.clock().countdown(now) > 0.0)
@@ -126,7 +128,7 @@ std::vector<std::string> hudFor(const reva::GameSession& s, const reva::RhythmGa
               cv::format("Score %d   Precision %.1f %%", g.score(), g.accuracy()),
               cv::format("Combo max %d   Miss %d", g.maxCombo(), g.count(reva::Miss)),
               cv::format("Decalage moyen %+.0f ms", g.meanErrorMs()),
-              "R : rejouer", modeName(g)};
+              "R : rejouer   M : menu", modeName(g)};
   }
   return {};
 }
@@ -151,6 +153,8 @@ void printUsage() {
       "Usage : CoursOpenCv [source] [camera.yaml] [map.json] [latence_ms] [options]\n"
       "  source      : camera (0, /dev/video9), image (input.jpg), video (input.mp4) ou URL\n"
       "  camera.yaml : calibration, ou 'auto' (camera du Quest)\n"
+      "  map.json    : lance directement cette map ; absente ou '' : menu (Demarrer,\n"
+      "                choix de la map de ../assets/maps, choix du mode). M : menu en jeu\n"
       "Options :\n"
       "  --enregistrer f.avi  enregistre la fenetre OpenGL des le lancement (touche E)\n"
       "  --fps                affiche les FPS des le lancement (touche F)\n"
@@ -214,7 +218,9 @@ int run(int argc, char* argv[]) {
   };
   const std::string source = arg(0, cfg::DEFAULT_SOURCE);
   std::string camPath = arg(1, cfg::DEFAULT_CAMERA_YAML);
-  const std::string mapPath = arg(2, cfg::DEFAULT_MAP);
+  // Map donnée en argument : partie directe (scripts, duel). Sinon : menu.
+  const bool mapGiven = args.size() > 2 && !args[2].empty();
+  std::string mapPath = mapGiven ? args[2] : std::string();
   // Retard caméra + filtre, soustrait à l'instant des taps d'inclinaison.
   double latency = std::atof(arg(3, cfg::DEFAULT_LATENCY_MS).c_str()) / 1000.0;
 
@@ -234,8 +240,11 @@ int run(int argc, char* argv[]) {
   if (!headsetAddr.empty()) headset = std::make_unique<reva::HeadsetLink>(headsetAddr);
 
   reva::Beatmap beatmap;
-  if (!reva::loadMap(mapPath, beatmap) || beatmap.notes.empty())
+  if (mapGiven && (!reva::loadMap(mapPath, beatmap) || beatmap.notes.empty()))
     throw reva::MapError("Impossible de charger la map " + mapPath);
+  reva::Menu menu(reva::scanMaps(cfg::MAPS_DIR));
+  bool inMenu = !mapGiven;
+  bool playedFromMenu = false;  // M ramène alors au choix du mode de cette map
 
   // Vue miroir : seulement pour une caméra locale face au joueur. Une image ou une vidéo
   // s'affiche telle quelle. Caméra du casque (vue à la première personne) : pas de miroir,
@@ -296,8 +305,6 @@ int run(int argc, char* argv[]) {
                         std::to_string(duelPlayer) + " ?)");
     session.setGated(true);
     duelMe.player = duelPlayer;
-    duelMe.total = (int)beatmap.notes.size() + (int)std::count_if(
-        beatmap.notes.begin(), beatmap.notes.end(), [](const reva::Note& n) { return n.isHold(); });
     std::cout << "Duel : joueur " << duelPlayer << ", liaison locale sur le port "
               << duelPort + duelPlayer - 1 << ". Lance l'autre instance avec --duel "
               << (duelPlayer == 1 ? 2 : 1) << std::endl;
@@ -328,21 +335,29 @@ int run(int argc, char* argv[]) {
   // Duel : une seule musique sur le PC (celle du joueur 1) ; le joueur 2 l'entend dans son
   // casque ou pas du tout.
   if (duelPlayer == 2 && !headset) audio.setVolume(0.f);
-  double audioOffset = beatmap.audioOffset;
-  if (beatmap.audio.empty() || !audio.loadMusic(beatmap.audio)) {
-    audio.useMetronome(beatmap.bpm);
-    audioOffset = 0.0;
-  }
+  double audioOffset = 0.0;
 
   // Son dans le casque : la musique et les sons de frappe lui sont envoyés à chaque
-  // connexion, puis il suit l'horloge du jeu. Sans fichier audio (métronome), le son
-  // reste sur le PC.
-  const bool headsetMusic = headset && !beatmap.audio.empty() && !readFile(beatmap.audio).empty();
+  // connexion (et à chaque changement de map), puis il suit l'horloge du jeu. Sans
+  // fichier audio (métronome), le son reste sur le PC.
+  bool headsetMusic = false;
   const char* hitFiles[3] = {"../assets/hitsounds/drum-hitnormal.wav",
                              "../assets/hitsounds/drum-hitclap.wav",
                              "../assets/hitsounds/combobreak.mp3"};
   double lastClock = -1.0;
   bool pcMuted = false;
+  auto sendHeadsetAudio = [&]() {
+    char head[64];
+    const std::string music = readFile(beatmap.audio);
+    std::snprintf(head, sizeof(head), "A %zu %.4f\n", music.size(), audioOffset);
+    headset->sendReliable(head + music);
+    for (int i = 0; i < 3; ++i) {
+      const std::string sfx = readFile(hitFiles[i]);
+      std::snprintf(head, sizeof(head), "W %d %zu\n", i, sfx.size());
+      if (!sfx.empty()) headset->sendReliable(head + sfx);
+    }
+    lastClock = -1.0;
+  };
 
   std::unique_ptr<reva::TrackingThread> tracking;
   if (vision) tracking = std::make_unique<reva::TrackingThread>(*vision);
@@ -352,14 +367,49 @@ int run(int argc, char* argv[]) {
   FpsMeter fps;
   int seenHits = 0, seenMisses = 0;
   // Vue des notes : approche plus longue que celle de la map, les couloirs sont longs.
-  double approach = std::max(beatmap.approach, 2.5);
+  double approach = 2.5;
   bool wideView = true;
+
+  // Prépare une partie sur le chart choisi (argument ou menu). approachOverride > 0 :
+  // approche imposée par le mode. Faux si le chart est illisible (on reste au menu).
+  auto startMap = [&](const std::string& chart, double approachOverride) {
+    reva::Beatmap loaded;
+    if (!reva::loadMap(chart, loaded) || loaded.notes.empty()) {
+      std::cerr << "Impossible de charger la map " << chart << std::endl;
+      return false;
+    }
+    beatmap = std::move(loaded);
+    mapPath = chart;
+    game = reva::RhythmGame(beatmap.notes, beatmap.approach, menu.gameplay());
+    session.restart();
+    duelSync.reset();
+    duelMe.total = (int)beatmap.notes.size() + (int)std::count_if(
+        beatmap.notes.begin(), beatmap.notes.end(), [](const reva::Note& n) { return n.isHold(); });
+    audioOffset = beatmap.audioOffset;
+    if (beatmap.audio.empty() || !audio.loadMusic(beatmap.audio)) {
+      audio.useMetronome(beatmap.bpm);
+      audioOffset = 0.0;
+    }
+    headsetMusic = headset && !beatmap.audio.empty() && !readFile(beatmap.audio).empty();
+    if (headsetMusic && headset->connected()) sendHeadsetAudio();
+    if (!headsetMusic && pcMuted) {  // la map précédente jouait dans le casque
+      audio.setVolume(1.f);
+      pcMuted = false;
+    }
+    seenHits = seenMisses = 0;
+    approach = approachOverride > 0.0 ? approachOverride : std::max(beatmap.approach, 2.5);
+    std::cout << "Map : " << chart << " (" << modeName(game) << ")" << std::endl;
+    return true;
+  };
+  if (mapGiven) startMap(mapPath, 0.0);
+  else std::cout << "Menu : " << menu.maps().size() << " map(s) dans " << cfg::MAPS_DIR
+                 << std::endl;
 
   while (true) {
     // 1) Commandes clavier
     if (glPollPassthroughToggle()) glCubeToggleBackground();
     if (glPollTiltPlaneToggle()) glCubeToggleTiltPlane();
-    if (glPollPauseToggle()) session.togglePause(reva::monotonicSec());
+    if (glPollPauseToggle() && !inMenu) session.togglePause(reva::monotonicSec());
     if (glPollKey(GLFW_KEY_N) && tracking) tracking->recalibrate();
     if (glPollKey(GLFW_KEY_X) && tracking) tracking->flipX();
     if (glPollKey(GLFW_KEY_Y) && tracking) tracking->flipY();
@@ -407,16 +457,37 @@ int run(int argc, char* argv[]) {
       debug = !debug;
       if (!debug) cv::destroyAllWindows();
     }
-    if (glPollKey(GLFW_KEY_H)) {
+    const bool keyEnter = glPollKey(GLFW_KEY_ENTER) | glPollKey(GLFW_KEY_KP_ENTER);
+    const bool keyBack = glPollKey(GLFW_KEY_BACKSPACE);
+    // Manettes du casque (K) : toujours lues, pour ne pas les rejouer plus tard.
+    const std::string pad = headset ? headset->takeButtons() : std::string();
+    const bool keyMenu = glPollKey(GLFW_KEY_M) | (pad.find('M') != std::string::npos);
+    const bool keyMode = glPollKey(GLFW_KEY_H);
+    // Fin de partie : A/X de la manette rejoue (comme R).
+    const bool overScreen = session.phase() == reva::GameSession::Finished ||
+                            session.phase() == reva::GameSession::Failed;
+    const bool keyReset = glRhythmPollReset() |
+                          (overScreen && pad.find('E') != std::string::npos);
+    if (keyMenu && !inMenu) {
+      // Retour au menu, sur le choix du mode de la map jouée.
+      recorder.end(game, "interrupted", session.songTime(reva::monotonicSec()));
+      session.restart();
+      duelSync.reset();
+      seenHits = seenMisses = 0;
+      inMenu = true;
+      if (playedFromMenu) menu.returnToModes();
+    }
+    if (keyMode && !inMenu) {
       game.setMode(game.mode() == reva::RhythmGame::Position ? reva::RhythmGame::Tap
                                                               : reva::RhythmGame::Position);
+      menu.setGameplay(game.mode());  // l'option du menu suit
       std::cout << "Mode : " << modeName(game) << std::endl;
       endRecording("restarted");
       session.restart();
       duelSync.reset();
       seenHits = seenMisses = 0;
     }
-    if (glRhythmPollReset()) {
+    if (keyReset && !inMenu) {
       endRecording("restarted");
       session.restart();
       duelSync.reset();
@@ -432,7 +503,7 @@ int run(int argc, char* argv[]) {
       last.found = true;
       last.tilt = aiTilt;
       virtualSheetPose(aiTilt.angleRight(), aiTilt.angleUp(), last.rvec, last.tvec);
-      session.onTracking(true, true, last.time);
+      if (!inMenu) session.onTracking(true, true, last.time);
       if (headset) headset->sendPose(last.frameId, true, last.rvec, last.tvec);
     } else if (tracking->poll(fresh)) {
       last = std::move(fresh);
@@ -440,7 +511,7 @@ int run(int argc, char* argv[]) {
       fps.procMsSum += last.procMs;
       fps.latencyMsSum += (reva::monotonicSec() - last.time) * 1000.0;  // capture -> rendu
       glCubeSetBackground(last.frame);
-      session.onTracking(last.found, last.tilt.calibrated(), last.time);
+      if (!inMenu) session.onTracking(last.found, last.tilt.calibrated(), last.time);
       if (headset) headset->sendPose(last.frameId, last.found, last.rvec, last.tvec);
       if (std::getenv("REVA_POSE_DEBUG")) {
         static int n = 0;
@@ -455,10 +526,47 @@ int run(int argc, char* argv[]) {
     }
     if (debug) cv::waitKey(1);
 
-    // 3) Jeu. Les taps d'abord : ils sont datés, donc toujours jugés avant les Miss.
+    // 3) Menu, ou jeu. Les taps d'abord : ils sont datés, donc toujours jugés avant les Miss.
     const double now = reva::monotonicSec();
     session.setLatency(latency);
     using Session = reva::GameSession;
+    if (inMenu) {
+      // Flèches ou inclinaison de la feuille : haut/bas choisir, droite valider, gauche
+      // retour. Entrée / Retour arrière aussi.
+      std::vector<int> moves;
+      int keyDir;
+      bool keyPress;
+      while (glRhythmPollTap(&keyDir, &keyPress))
+        if (keyPress) moves.push_back(keyDir);
+      if (tracking)
+        for (const reva::TapEvent& t : tracking->takeTaps())
+          if (t.press) moves.push_back(t.dir);
+      for (char c : pad) {  // manette : stick haut/bas, A/X valider, B/Y retour
+        if (c == 'U') moves.push_back(0);
+        else if (c == 'D') moves.push_back(1);
+        else if (c == 'L' || c == 'B') moves.push_back(2);
+        else if (c == 'R' || c == 'E') moves.push_back(3);
+      }
+      if (keyEnter) moves.push_back(3);
+      if (keyBack) moves.push_back(2);
+      reva::Menu::Action action = reva::Menu::None;
+      for (int m : moves) {
+        if (m == 0) menu.up();
+        else if (m == 1) menu.down();
+        else if (m == 2) menu.back();
+        else action = menu.confirm();
+        if (action != reva::Menu::None) break;
+      }
+      if (action == reva::Menu::Quit) break;
+      if (action == reva::Menu::Play) {
+        const reva::MapMode& mode = *menu.selectedMode();
+        if (startMap(mode.chart, mode.approach)) {
+          inMenu = false;
+          playedFromMenu = true;
+        }
+      }
+      if (duel) duel->poll(now);
+    } else {
     for (const reva::TapEvent& t : tracking ? tracking->takeTaps() : std::vector<reva::TapEvent>()) {
       if (policy.loaded()) continue;  // l'IA remplace le tilt humain
       if (t.press) session.tap(t.dir, t.time, latency, Session::Tilt);
@@ -530,10 +638,12 @@ int run(int argc, char* argv[]) {
       }
       prevPhase = phase;
     }
+    }  // fin du jeu (hors menu)
 
     // 4) Son
     audio.sync(session.songTime(now) + audioOffset,
-               session.phase() == reva::GameSession::Play && session.clock().running(now));
+               !inMenu && session.phase() == reva::GameSession::Play &&
+               session.clock().running(now));
     const int strong = game.count(reva::Perfect) + game.count(reva::Great);
     const int hits = strong + game.count(reva::Good) + game.count(reva::Bad);
     const bool strongHit = game.lastJudgement() <= reva::Great;
@@ -543,18 +653,7 @@ int run(int argc, char* argv[]) {
     const bool headsetJoined = headset && headset->takeConnected();
     if (headsetJoined) headset->sendReliable(glVrMode() ? "V 1\n" : "V 0\n");
     if (headsetMusic) {
-      if (headsetJoined) {
-        char head[64];
-        const std::string music = readFile(beatmap.audio);
-        std::snprintf(head, sizeof(head), "A %zu %.4f\n", music.size(), audioOffset);
-        headset->sendReliable(head + music);
-        for (int i = 0; i < 3; ++i) {
-          const std::string sfx = readFile(hitFiles[i]);
-          std::snprintf(head, sizeof(head), "W %d %zu\n", i, sfx.size());
-          if (!sfx.empty()) headset->sendReliable(head + sfx);
-        }
-        lastClock = -1.0;
-      }
+      if (headsetJoined) sendHeadsetAudio();
       if (hits > seenHits) headset->sendReliable(strongHit ? "S 1\n" : "S 0\n");
       if (game.count(reva::Miss) > seenMisses) headset->sendReliable("S 2\n");
       if (now - lastClock >= 0.05) {
@@ -591,7 +690,7 @@ int run(int argc, char* argv[]) {
       if (duel->hasPeer()) peerState = duel->peer();
       peerAlive = duel->peerAlive(now);
       const Session::Phase ph = session.phase();
-      duelMe.ready = session.waitingAtGate();
+      duelMe.ready = !inMenu && session.waitingAtGate();
       duelMe.startAt = duelPlayer == 1 ? duelSync.startAt() : -1.0;
       duelMe.score = game.score();
       duelMe.combo = game.combo();
@@ -612,10 +711,16 @@ int run(int argc, char* argv[]) {
     // 7) Rendu (et image miroir pour le casque, relue à la prochaine boucle)
     glRhythmSetView(approach, wideView);
     // Flèche centrale et directions appuyées : celles de l'IA quand elle joue.
-    glCubeSetGame(&game, policy.loaded() ? &aiTilt : &last.tilt, last.sheet,
+    glCubeSetGame(inMenu ? nullptr : &game, policy.loaded() ? &aiTilt : &last.tilt, last.sheet,
                   session.songTime(now));
-    std::vector<std::string> hud = hudFor(session, game, last, now);
-    if (duel) {
+    std::vector<std::string> hud = inMenu ? menu.lines() : hudFor(session, game, last, now);
+    if (inMenu && headset && headset->connected())
+      hud.push_back("Manette : stick choisir   A/X valider   B/Y retour");
+    if (inMenu && tracking)  // navigation à l'inclinaison (utile dans le casque)
+      hud.push_back(!last.found ? "Montre la feuille pour choisir en l'inclinant"
+                    : !last.tilt.calibrated() ? "Tiens la feuille immobile..."
+                    : "Feuille : penche-la pour choisir");
+    if (duel && !inMenu) {
       const Session::Phase ph = session.phase();
       const bool waiting = session.waitingAtGate();
       const std::vector<std::string> extra = reva::duelHudLines(

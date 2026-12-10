@@ -7,6 +7,8 @@
 // Mode VR : V <0/1> (touche B ou option --vr du PC). En VR, la skybox (assets/skybox.png,
 // importée par ReVAProjectSetup dans Resources/ReVASkybox) remplace le passthrough.
 // R, t : repère feuille -> repère caméra, convention OpenCV (X droite, Y bas, Z devant).
+// Dans l'autre sens, les manettes pilotent le menu du PC : K <U|D|L|R|E|B|M> (stick
+// haut/bas/gauche/droite, A/X ou gâchette = valider, B/Y = retour, bouton menu = menu).
 //
 // Repère de "Sheet" : X = grand côté de la feuille, Z = normale (vers la caméra), Y = -Y OpenCV.
 // Son enfant "Content" est tourné pour que son +Y soit la normale de la feuille : on y pose
@@ -17,8 +19,10 @@ using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
+using System.Collections.Generic;
 using System.Threading;
 using UnityEngine;
+using UnityEngine.XR;
 
 public class SheetPoseReceiver : MonoBehaviour
 {
@@ -42,6 +46,12 @@ public class SheetPoseReceiver : MonoBehaviour
     [Tooltip("Skybox du mode VR (chargée depuis Resources/ReVASkybox si vide)")]
     public Material vrSkybox;
 
+    [Header("Manettes -> menu du PC")]
+    [Tooltip("Envoyer les boutons des manettes au PC (navigation dans le menu)")]
+    public bool sendControllerButtons = true;
+    [Tooltip("Inclinaison du stick à partir de laquelle un mouvement compte (0..1)")]
+    [Range(0.3f, 0.95f)] public float stickThreshold = 0.7f;
+
     [Header("Statut (optionnel)")]
     public TextMesh statusText;
 
@@ -57,6 +67,7 @@ public class SheetPoseReceiver : MonoBehaviour
     Thread thread;
     volatile bool running;
     volatile bool pcConnected;
+    volatile NetworkStream pcStream;   // écriture des boutons (thread principal)
     volatile int vrRequest = -1;   // -1 : rien de nouveau, 0 : passthrough, 1 : skybox
     bool vrOn;
     float lastSeen = -999f;
@@ -94,7 +105,8 @@ public class SheetPoseReceiver : MonoBehaviour
             try
             {
                 client.NoDelay = true;
-                var reader = new MessageReader(client.GetStream());
+                pcStream = client.GetStream();
+                var reader = new MessageReader(pcStream);
                 string line;
                 while (running && (line = reader.ReadLine()) != null)
                 {
@@ -139,6 +151,7 @@ public class SheetPoseReceiver : MonoBehaviour
             catch (Exception) { }
             finally
             {
+                pcStream = null;
                 client.Close();
                 pcConnected = false;
                 vrRequest = 0;  // PC parti : retour au passthrough
@@ -172,6 +185,7 @@ public class SheetPoseReceiver : MonoBehaviour
         if (mirror != null) mirror.Pump();
         int vr = vrRequest;
         if (vr >= 0) { vrRequest = -1; SetVr(vr == 1); }
+        PollControllers();
 
         PoseMsg msg = default;
         bool got;
@@ -198,6 +212,46 @@ public class SheetPoseReceiver : MonoBehaviour
             if (!tracking) placed = false;
         }
         UpdateStatus(tracking);
+    }
+
+    // Manettes : un message par appui (front montant), stick avec hystérésis.
+    readonly List<InputDevice> controllers = new List<InputDevice>();
+    readonly HashSet<string> held = new HashSet<string>();
+
+    void PollControllers()
+    {
+        var stream = pcStream;
+        if (!sendControllerButtons || stream == null) { held.Clear(); return; }
+        InputDevices.GetDevicesWithCharacteristics(InputDeviceCharacteristics.Controller, controllers);
+        var down = new HashSet<string>();
+        foreach (var d in controllers)
+        {
+            if (d.TryGetFeatureValue(CommonUsages.primary2DAxis, out Vector2 a))
+            {
+                // Hystérésis : il faut revenir sous la moitié du seuil pour relâcher.
+                float t = stickThreshold;
+                if (a.y > t || (a.y > t / 2 && held.Contains("U"))) down.Add("U");
+                if (a.y < -t || (a.y < -t / 2 && held.Contains("D"))) down.Add("D");
+                if (a.x < -t || (a.x < -t / 2 && held.Contains("L"))) down.Add("L");
+                if (a.x > t || (a.x > t / 2 && held.Contains("R"))) down.Add("R");
+            }
+            if ((d.TryGetFeatureValue(CommonUsages.primaryButton, out bool p) && p) ||
+                (d.TryGetFeatureValue(CommonUsages.triggerButton, out bool tr) && tr)) down.Add("E");
+            if (d.TryGetFeatureValue(CommonUsages.secondaryButton, out bool s) && s) down.Add("B");
+            if (d.TryGetFeatureValue(CommonUsages.menuButton, out bool m) && m) down.Add("M");
+        }
+        string msg = "";
+        foreach (var k in down)
+            if (!held.Contains(k)) msg += "K " + k + "\n";
+        held.Clear();
+        held.UnionWith(down);
+        if (msg.Length == 0) return;
+        try
+        {
+            var bytes = System.Text.Encoding.ASCII.GetBytes(msg);
+            stream.Write(bytes, 0, bytes.Length);
+        }
+        catch (Exception) { }  // PC parti : la boucle de réception s'en occupe
     }
 
     // Diagnostic toutes les 2 s : adb logcat -s Unity | grep ReVA

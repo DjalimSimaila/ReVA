@@ -443,7 +443,24 @@ void drawTiltReference() {
 // Callback GLFW (fenêtre OpenGL) : taps, état des touches, commandes globales.
 bool captureRequested = false;
 
-void rhythmKeyCallback(GLFWwindow*, int key, int, int action, int) {
+// GLFW donne la touche à sa place sur un clavier QWERTY US : sur un AZERTY, la touche
+// marquée « A » arrive en GLFW_KEY_Q. On reprend la lettre réellement imprimée sur la
+// touche (disposition active) pour que les raccourcis suivent le clavier de l'utilisateur.
+int layoutKey(int key, int scancode) {
+  if (key == GLFW_KEY_UNKNOWN || (key >= GLFW_KEY_KP_0 && key <= GLFW_KEY_KP_EQUAL))
+    return key;
+  const char* name = glfwGetKeyName(key, scancode);
+  if (!name || !name[0] || name[1]) return key;  // pas un caractère imprimable unique
+  const char c = (char)std::tolower((unsigned char)name[0]);
+  if (c >= 'a' && c <= 'z') return GLFW_KEY_A + (c - 'a');
+  if (c >= '0' && c <= '9') return GLFW_KEY_0 + (c - '0');
+  return key;
+}
+
+bool quitRequested = false;  // touche Q (lettre de la disposition active)
+
+void rhythmKeyCallback(GLFWwindow*, int key, int scancode, int action, int) {
+  key = layoutKey(key, scancode);
   int dir = -1;
   switch (key) {
     case GLFW_KEY_UP:    dir = 0; break;
@@ -471,6 +488,7 @@ void rhythmKeyCallback(GLFWwindow*, int key, int, int action, int) {
   if (key == GLFW_KEY_SPACE) pauseToggleRequested = true;
   if (key == GLFW_KEY_T) tiltPlaneToggleRequested = true;
   if (key == GLFW_KEY_F12) captureRequested = true;
+  if (key == GLFW_KEY_Q) quitRequested = true;
 }
 
 // Capture de la fenêtre en PNG (F12, ou toutes les REVA_CAPTURE_EVERY secondes).
@@ -489,10 +507,14 @@ void saveFramebuffer(int w, int h) {
 // Texte du HUD -> texture RGBA de la taille de la fenêtre (cv::putText : ASCII seul).
 void uploadHud(int w, int h) {
   cv::Mat rgba(h, w, CV_8UC4, cv::Scalar(0, 0, 0, 0));
-  const double scale = h / 480.0 * 0.8;
-  const int step = (int)(36 * h / 480.0);
+  // Interligne réduit (et texte avec) si toutes les lignes ne tiennent pas (menus).
+  const int lineCount = std::max<int>(1, (int)hudLines.size());
+  const double fit = std::min(1.0, (h * 0.95) / (36.0 * h / 480.0 * lineCount));
+  const double scale = h / 480.0 * 0.8 * std::max(0.6, fit);
+  const int step = (int)(36 * h / 480.0 * fit);
   int y = h / 2 - step * ((int)hudLines.size() - 1) / 2;
   for (const std::string& line : hudLines) {
+    if (line.empty()) { y += step; continue; }  // ligne vide : simple espacement
     int base = 0;
     const cv::Size s = cv::getTextSize(line, cv::FONT_HERSHEY_SIMPLEX, scale, 2, &base);
     const cv::Point org((w - s.width) / 2, y);
@@ -1266,7 +1288,7 @@ static void renderMirror(int winW, int winH) {
     glDisable(GL_DEPTH_TEST);
     drawRect(0.f, 0.f, 0.f, sheetW_, sheetH_, SHEET_COLOR);
   }
-  drawRhythmLayer(*gamePtr, tiltPtr, gameNow, keys, mirrorReach);
+  if (gamePtr) drawRhythmLayer(*gamePtr, tiltPtr, gameNow, keys, mirrorReach);  // menu : HUD seul
   drawHud(winW, winH);
   drawInfo(w, h);
 
@@ -1591,7 +1613,7 @@ bool glCubeDraw(bool found, const cv::Mat& rvec, const cv::Mat& tvec) {
   drawHud(fbW, fbH);
   drawInfo(fbW, fbH);
 
-  if (mirrorEnabled && gamePtr && rhythmReady) {
+  if (mirrorEnabled && rhythmReady) {
     renderMirror(fbW, fbH);
     glViewport(0, 0, fbW, fbH);
   }
@@ -1614,7 +1636,7 @@ bool glCubeDraw(bool found, const cv::Mat& rvec, const cv::Mat& tvec) {
   glfwPollEvents();     
 
   return !(glfwWindowShouldClose(window) || glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS ||
-           glfwGetKey(window, GLFW_KEY_Q) == GLFW_PRESS);
+           quitRequested);
 }
 
 void glCubeClose() {
