@@ -54,7 +54,12 @@ namespace reva {
         if (!found_ && now - lastFound_ > lostDelay) {
           phase_ = WaitSheet;
         } else if (found_ && calibrated_) {
-          clock_.start(now, leadIn);
+          if (gated_) {
+            if (startAt_ < 0.0 || now < startAt_) break;  // attend l'adversaire
+            clock_.start(startAt_, leadIn);               // même instant pour les deux
+          } else {
+            clock_.start(now, leadIn);
+          }
           phase_ = Play;
         }
         break;
@@ -127,6 +132,7 @@ namespace reva {
     game_.reset();
     clock_ = GameClock();
     phase_ = WaitSheet;
+    startAt_ = -1.0;
   }
 
 }

@@ -1,0 +1,1 @@
+{"status":"Valid","reason":"Signature is ok","isLegacy":false,"attestation":{"version":1,"format":"archive","integrity":"sha256-GsSOe2If5SWPqC0jPV2o2HSWqeH9E6LMTNHYk3NddaQ=","packageName":"com.unity.services.core","packageVersion":"1.19.0","publishingChannel":"unity","entitlementKeys":[],"artifactType":"upmPackage"}}

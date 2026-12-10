@@ -1,0 +1,437 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Entraînement IA — ReVA</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #121212; --surface: #191919; --raised: #222222; --line: #2c2c2c;
+    --text: #efefef; --muted: #9c9c9c;
+    /* couleurs validées (dataviz, mode sombre) */
+    --blue: #338ced; --orange: #e76624; --aqua: #00a888; --red: #eb6263; --yellow: #d28e05;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { display: flex; align-items: center; gap: 16px; padding: 14px 24px;
+           border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  h1 { font-size: 17px; margin: 0; font-weight: 600; }
+  .status { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
+  .dot.run { background: var(--aqua); animation: pulse 1.4s infinite; }
+  @keyframes pulse { 50% { opacity: .35; } }
+  main { padding: 20px 24px 40px; max-width: 1400px; margin: 0 auto; }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .kpi { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px 16px; }
+  .kpi .v { font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .kpi .l { color: var(--muted); font-size: 12px; }
+  .kpi .d { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 12px; }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px 10px; position: relative; }
+  .card h2 { font-size: 13px; font-weight: 600; margin: 0 0 2px; }
+  .card .sub { color: var(--muted); font-size: 12px; margin-bottom: 6px; }
+  .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--text); margin: 4px 0 2px; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+  canvas { display: block; width: 100%; }
+  .tip { position: fixed; pointer-events: none; background: var(--raised); border: 1px solid #3a3a3a;
+         border-radius: 8px; padding: 8px 10px; font-size: 12px; display: none; z-index: 10;
+         font-variant-numeric: tabular-nums; box-shadow: 0 4px 16px #0008; }
+  .tip b { font-weight: 600; }
+  .tip .row { display: flex; gap: 8px; align-items: center; }
+  .tip i { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
+  section.replay { margin-top: 12px; }
+  .controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 6px 0 10px; }
+  button, select { background: var(--raised); color: var(--text); border: 1px solid #3a3a3a; border-radius: 7px;
+                   padding: 6px 12px; font: inherit; cursor: pointer; }
+  button:hover { border-color: #666; }
+  button.on { border-color: var(--blue); color: var(--blue); }
+  input[type=range] { flex: 1; min-width: 160px; accent-color: var(--blue); }
+  .replay-wrap { display: grid; grid-template-columns: 1fr 270px; gap: 12px; }
+  @media (max-width: 900px) { .replay-wrap { grid-template-columns: 1fr; } }
+  .hud { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 12px; margin-top: 8px; font-variant-numeric: tabular-nums; }
+  .hud .l { color: var(--muted); font-size: 11px; }
+  .hud .v { font-size: 16px; font-weight: 600; }
+  .bar { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; margin-top: 3px; }
+  .bar > div { height: 100%; background: var(--blue); }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+  td, th { padding: 3px 6px; text-align: left; font-weight: 400; }
+  th { color: var(--muted); }
+  td.bar-cell { width: 55%; }
+  .vb { height: 10px; border-radius: 0 4px 4px 0; background: var(--blue); }
+  .vb.fail { background: var(--red); }
+  .empty { color: var(--muted); padding: 30px 0; text-align: center; }
+  details { margin-top: 8px; color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Entraînement de l'IA — renforcement (PPO)</h1>
+  <span class="status"><span class="dot" id="dot"></span><span id="status">connexion…</span></span>
+  <span class="status" id="progress"></span>
+</header>
+<main>
+  <div class="kpis">
+    <div class="kpi"><div class="l">Score en validation</div><div class="v" id="k-val">–</div><div class="d" id="k-val-d">&nbsp;</div></div>
+    <div class="kpi"><div class="l">Vraies maps (jamais vues)</div><div class="v" id="k-real">–</div><div class="d" id="k-real-d">&nbsp;</div></div>
+    <div class="kpi"><div class="l">Score en entraînement</div><div class="v" id="k-train">–</div><div class="d" id="k-train-d">&nbsp;</div></div>
+    <div class="kpi"><div class="l">Parties échouées</div><div class="v" id="k-fail">–</div><div class="d" id="k-fail-d">&nbsp;</div></div>
+  </div>
+
+  <div class="grid">
+    <div class="card"><h2>Score (% du score parfait)</h2><div class="sub">Entraînement : parties aléatoires avec exploration. Validation : maps fixes, sans exploration.</div>
+      <div class="legend" id="lg-score"></div><canvas id="c-score" height="230"></canvas></div>
+    <div class="card"><h2>Répartition des jugements à l'entraînement</h2><div class="sub">Part de chaque jugement, par itération.</div>
+      <div class="legend" id="lg-judg"></div><canvas id="c-judg" height="230"></canvas></div>
+    <div class="card"><h2>Récompense moyenne par partie</h2><div class="sub">Somme des récompenses de jugement (Perfect +1 … Miss −1).</div>
+      <canvas id="c-ret" height="200"></canvas></div>
+    <div class="card"><h2>Parties échouées (%)</h2><div class="sub">PV à zéro avant la fin de la map.</div>
+      <div class="legend" id="lg-fail"></div><canvas id="c-fail" height="200"></canvas></div>
+    <div class="card"><h2>Exploration : écart-type du tilt (°)</h2><div class="sub">Diminue quand la politique devient sûre d'elle.</div>
+      <canvas id="c-std" height="200"></canvas></div>
+    <div class="card"><h2>Validation par map</h2><div class="sub" id="val-sub">Score par map (rouge : partie échouée).</div>
+      <div id="val-table"></div></div>
+  </div>
+
+  <section class="card replay">
+    <h2>Replay : comment l'IA joue maintenant</h2>
+    <div class="sub">Même map de validation à chaque fois : on voit la progression. Rejoue la partie déterministe de l'IA.</div>
+    <div class="controls">
+      <span id="src-buttons"></span>
+      <button id="play">⏸ Pause</button>
+      <select id="speed"><option value="0.5">0,5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
+      <input type="range" id="scrub" min="0" max="1000" value="0">
+      <span id="replay-meta" style="color:var(--muted);font-size:12px"></span>
+    </div>
+    <div class="legend" id="lg-replay"></div>
+    <div class="replay-wrap">
+      <div><canvas id="c-replay" height="330"></canvas></div>
+      <div>
+        <canvas id="c-compass" height="250"></canvas>
+        <div class="hud">
+          <div><div class="l">Temps</div><div class="v" id="h-time">–</div></div>
+          <div><div class="l">Score</div><div class="v" id="h-score">–</div></div>
+          <div><div class="l">Combo</div><div class="v" id="h-combo">–</div></div>
+          <div><div class="l">PV</div><div class="v" id="h-hp">–</div><div class="bar"><div id="h-hpbar" style="width:0"></div></div></div>
+        </div>
+      </div>
+    </div>
+  </section>
+  <details><summary>Lecture</summary>
+    <p>Le joueur IA voit les 8 prochaines notes et choisit, à chaque image, un tilt (droite, haut) en degrés. Une direction est « appuyée » quand le tilt dépasse 10° de ce côté (et reste tenue jusqu'à 6°), comme pour un humain. Il apprend sur le vrai code du jeu, sur des maps aléatoires ; les vraies maps ne servent qu'à valider.</p>
+  </details>
+</main>
+<div class="tip" id="tip"></div>
+
+<script>
+const C = { blue: '#338ced', orange: '#e76624', aqua: '#00a888', red: '#eb6263', yellow: '#d28e05',
+            text: '#efefef', muted: '#9c9c9c', grid: '#2a2a2a', surface: '#191919', neutral: '#5a5f66' };
+const DPR = Math.min(window.devicePixelRatio || 1, 2);
+const $ = id => document.getElementById(id);
+const tip = $('tip');
+let D = null;                      // dernier data.json
+const charts = {};                 // état des graphes pour le survol
+
+/* ---------- utilitaires de dessin ---------- */
+function setup(canvas) {
+  const w = canvas.clientWidth, h = parseInt(canvas.getAttribute('height'));
+  canvas.width = w * DPR; canvas.height = h * DPR;
+  const g = canvas.getContext('2d'); g.setTransform(DPR, 0, 0, DPR, 0, 0);
+  return { g, w, h };
+}
+function niceTicks(lo, hi, n) {
+  if (hi - lo < 1e-9) { hi = lo + 1; }
+  const raw = (hi - lo) / n, p = Math.pow(10, Math.floor(Math.log10(raw)));
+  const f = raw / p, step = (f < 1.5 ? 1 : f < 3 ? 2 : f < 7 ? 5 : 10) * p;
+  const out = []; for (let v = Math.ceil(lo / step) * step; v <= hi + 1e-9; v += step) out.push(+v.toFixed(10));
+  return out;
+}
+function legend(el, items) {
+  el.innerHTML = items.map(s => `<span><i style="background:${s.color}"></i>${s.name}</span>`).join('');
+}
+function showTip(ev, html) {
+  tip.innerHTML = html; tip.style.display = 'block';
+  const r = tip.getBoundingClientRect();
+  let x = ev.clientX + 14, y = ev.clientY + 14;
+  if (x + r.width > innerWidth - 8) x = ev.clientX - r.width - 14;
+  if (y + r.height > innerHeight - 8) y = ev.clientY - r.height - 14;
+  tip.style.left = x + 'px'; tip.style.top = y + 'px';
+}
+const hideTip = () => tip.style.display = 'none';
+
+/* ---------- graphe en courbes / aires empilées, avec réticule et infobulle ---------- */
+function drawChart(id, cfg) {
+  const canvas = $(id), { g, w, h } = setup(canvas);
+  const m = { l: 46, r: 64, t: 10, b: 24 };
+  const pw = w - m.l - m.r, ph = h - m.t - m.b;
+  const xs = cfg.series.flatMap(s => s.pts.map(p => p[0]));
+  const xmin = Math.min(...xs, 0), xmax = Math.max(...xs, 1);
+  let ymin = cfg.ymin, ymax = cfg.ymax;
+  if (cfg.stacked) { ymin = 0; ymax = 1; }
+  else {
+    const ys = cfg.series.flatMap(s => s.pts.map(p => p[1])).filter(v => v != null);
+    if (ymin == null) ymin = Math.min(...ys, 0);
+    if (ymax == null) ymax = Math.max(...ys, 1e-9) * 1.08;
+  }
+  if (!isFinite(ymin) || !isFinite(ymax)) { ymin = 0; ymax = 1; }
+  const X = v => m.l + (v - xmin) / (xmax - xmin || 1) * pw;
+  const Y = v => m.t + ph - (v - ymin) / (ymax - ymin || 1) * ph;
+  g.font = '11px system-ui'; g.textBaseline = 'middle';
+  // grille discrète + axe y
+  g.strokeStyle = C.grid; g.lineWidth = 1; g.fillStyle = C.muted; g.textAlign = 'right';
+  for (const v of niceTicks(ymin, ymax, 4)) {
+    g.beginPath(); g.moveTo(m.l, Y(v) + .5); g.lineTo(m.l + pw, Y(v) + .5); g.stroke();
+    g.fillText(cfg.yfmt ? cfg.yfmt(v) : v, m.l - 6, Y(v));
+  }
+  g.textAlign = 'center'; g.textBaseline = 'top';
+  for (const v of niceTicks(xmin, xmax, 6)) g.fillText(Math.round(v), X(v), m.t + ph + 6);
+  if (cfg.xlabel) { g.textAlign = 'right'; g.fillText(cfg.xlabel, w - 4, m.t + ph + 6); }
+
+  if (cfg.stacked) {
+    // aires empilées normalisées, séparées par un liseré de la couleur du fond
+    const n = cfg.series[0].pts.length;
+    let base = new Array(n).fill(0);
+    for (const s of cfg.series) {
+      const top = s.pts.map((p, i) => base[i] + p[1]);
+      g.beginPath();
+      s.pts.forEach((p, i) => g[i ? 'lineTo' : 'moveTo'](X(p[0]), Y(top[i])));
+      for (let i = n - 1; i >= 0; i--) g.lineTo(X(s.pts[i][0]), Y(base[i]));
+      g.closePath(); g.fillStyle = s.color; g.fill();
+      g.strokeStyle = C.surface; g.lineWidth = 2; g.stroke();
+      s.top = top; base = top;
+    }
+  } else {
+    for (const s of cfg.series) {
+      const pts = s.pts.filter(p => p[1] != null);
+      if (!pts.length) continue;
+      g.beginPath(); pts.forEach((p, i) => g[i ? 'lineTo' : 'moveTo'](X(p[0]), Y(p[1])));
+      g.strokeStyle = s.color; g.lineWidth = 2; g.lineJoin = 'round'; g.stroke();
+      const e = pts[pts.length - 1];       // marqueur + étiquette directe au dernier point
+      g.fillStyle = s.color; g.strokeStyle = C.surface; g.lineWidth = 2;
+      g.beginPath(); g.arc(X(e[0]), Y(e[1]), 4, 0, 7); g.fill(); g.stroke();
+      if (cfg.series.length <= 4 && cfg.series.length > 1) {
+        g.fillStyle = C.text; g.textAlign = 'left'; g.textBaseline = 'middle';
+        g.fillText((cfg.yfmt ? cfg.yfmt(e[1]) : e[1]), X(e[0]) + 8, Y(e[1]));
+      }
+    }
+  }
+  charts[id] = { cfg, X, Y, m, w, h, xmin, xmax, pw, ph, canvas, snapshot: g.getImageData(0, 0, canvas.width, canvas.height) };
+}
+function hookChart(id) {
+  const canvas = $(id);
+  canvas.addEventListener('mousemove', ev => {
+    const c = charts[id]; if (!c) return;
+    const r = canvas.getBoundingClientRect(), mx = ev.clientX - r.left;
+    if (mx < c.m.l || mx > c.m.l + c.pw) { leave(); return; }
+    const xv = c.xmin + (mx - c.m.l) / c.pw * (c.xmax - c.xmin);
+    const first = c.cfg.series[0].pts; if (!first.length) return;
+    let k = 0, best = 1e18;
+    first.forEach((p, i) => { const d = Math.abs(p[0] - xv); if (d < best) { best = d; k = i; } });
+    const g = canvas.getContext('2d'); g.setTransform(1, 0, 0, 1, 0, 0);
+    g.putImageData(c.snapshot, 0, 0); g.setTransform(DPR, 0, 0, DPR, 0, 0);
+    const x = c.X(first[k][0]);
+    g.strokeStyle = '#777'; g.lineWidth = 1; g.beginPath(); g.moveTo(x + .5, c.m.t); g.lineTo(x + .5, c.m.t + c.ph); g.stroke();
+    const rows = c.cfg.series.map(s => {
+      const p = s.pts[k]; if (!p || p[1] == null) return '';
+      if (!c.cfg.stacked) { g.fillStyle = s.color; g.strokeStyle = C.surface; g.lineWidth = 2; g.beginPath(); g.arc(x, c.Y(p[1]), 4.5, 0, 7); g.fill(); g.stroke(); }
+      return `<div class="row"><i style="background:${s.color}"></i>${s.name} <b>${c.cfg.tfmt ? c.cfg.tfmt(p[1]) : (c.cfg.yfmt ? c.cfg.yfmt(p[1]) : p[1])}</b></div>`;
+    }).join('');
+    showTip(ev, `<div style="color:#9c9c9c;margin-bottom:3px">itération ${Math.round(first[k][0])}</div>${rows}`);
+  });
+  const leave = () => { hideTip(); const c = charts[id]; if (!c) return; const g = canvas.getContext('2d'); g.setTransform(1, 0, 0, 1, 0, 0); g.putImageData(c.snapshot, 0, 0); g.setTransform(DPR, 0, 0, DPR, 0, 0); };
+  canvas.addEventListener('mouseleave', leave);
+}
+
+/* ---------- mise à jour des courbes ---------- */
+const pct = v => (100 * v).toFixed(1) + ' %';
+const pct0 = v => Math.round(100 * v) + ' %';
+function series(key, scale = 1) {
+  return D.iters.filter(r => r[key] != null).map(r => [r.it, r[key] * scale]);
+}
+function render() {
+  if (!D) return;
+  const it = D.iters, last = it[it.length - 1];
+  $('dot').className = 'dot' + (D.status === 'entraînement' ? ' run' : '');
+  $('status').textContent = D.status === 'entraînement' ? 'Entraînement en cours' : D.status;
+  if (last && D.config.iters) {
+    $('progress').textContent = `itération ${last.it} / ${D.config.iters} · ${(last.steps / 1e6).toFixed(2)} M images · ${Math.round(last.time / 60 * 10) / 10} min` + (last.sps ? ` · ${Math.round(last.sps / 1000)} k img/s` : '');
+  }
+  if (!last || it.length < 2) { return; }
+  const lastTrain = [...it].reverse().find(r => r.train_score != null);
+  const v0 = it[0].val, vN = last.val;
+  $('k-val').textContent = pct(vN); $('k-val-d').textContent = `départ ${pct(v0)} (${vN >= v0 ? '+' : ''}${(100 * (vN - v0)).toFixed(1)} pt)`;
+  $('k-real').textContent = last.val_real == null ? '–' : pct(last.val_real);
+  $('k-real-d').textContent = last.val_real == null ? 'aucune vraie map' : `maps aléatoires : ${pct(last.val_random)}`;
+  if (lastTrain) {
+    $('k-train').textContent = pct(lastTrain.train_score);
+    $('k-fail').textContent = pct0(lastTrain.fail);
+    $('k-train-d').textContent = `${lastTrain.episodes} parties sur cette itération`;
+    $('k-fail-d').textContent = `entraînement · validation : ${pct0(D.val.fail || 0)}`;
+  }
+  drawChart('c-score', { series: [
+      { name: 'Validation', color: C.blue, pts: series('val', 100) },
+      { name: 'Entraînement', color: C.orange, pts: series('train_score', 100) }],
+    ymin: 0, ymax: 100, yfmt: v => Math.round(v) + ' %', tfmt: v => v.toFixed(1) + ' %', xlabel: 'itération' });
+  legend($('lg-score'), [{ name: 'Validation', color: C.blue }, { name: 'Entraînement', color: C.orange }]);
+  const jr = it.filter(r => r.perfect != null);
+  drawChart('c-judg', { stacked: true, series: [
+      { name: 'Perfect', color: C.blue, pts: jr.map(r => [r.it, r.perfect]) },
+      { name: 'Touché (Great, Good, Bad)', color: C.aqua, pts: jr.map(r => [r.it, r.touche]) },
+      { name: 'Miss', color: C.red, pts: jr.map(r => [r.it, r.miss]) }],
+    yfmt: v => Math.round(v * 100) + ' %', tfmt: v => (v * 100).toFixed(1) + ' %', xlabel: 'itération' });
+  legend($('lg-judg'), [{ name: 'Perfect', color: C.blue }, { name: 'Touché (Great, Good, Bad)', color: C.aqua }, { name: 'Miss', color: C.red }]);
+  drawChart('c-ret', { series: [{ name: 'Récompense', color: C.blue, pts: series('ret') }], yfmt: v => v.toFixed(0), tfmt: v => v.toFixed(1), xlabel: 'itération' });
+  drawChart('c-fail', { series: [{ name: 'Entraînement', color: C.orange, pts: series('fail', 100) }],
+    ymin: 0, ymax: 100, yfmt: v => Math.round(v) + ' %', tfmt: v => v.toFixed(0) + ' %', xlabel: 'itération' });
+  drawChart('c-std', { series: [{ name: 'Écart-type', color: C.blue, pts: series('std') }], yfmt: v => v.toFixed(1) + '°', tfmt: v => v.toFixed(2) + '°', xlabel: 'itération' });
+  renderVal();
+}
+function renderVal() {
+  const maps = (D.val && D.val.maps) || {}, names = Object.keys(maps);
+  if (!names.length) { $('val-table').innerHTML = '<div class="empty">en attente de la première validation…</div>'; return; }
+  $('val-table').innerHTML = '<table>' + names.map(n => {
+    const m = maps[n];
+    return `<tr><td>${n}</td><td class="bar-cell"><div class="vb ${m.failed ? 'fail' : ''}" style="width:${Math.max(1, m.score * 100)}%"></div></td><td>${(m.score * 100).toFixed(1)} %</td><td style="color:var(--muted)">${m.failed ? 'échec' : m.miss + ' miss'}</td></tr>`;
+  }).join('') + '</table>';
+}
+
+/* ---------- replay ---------- */
+const JCOL = [C.blue, C.aqua, C.aqua, C.aqua, C.red];            // Perfect, Great, Good, Bad, Miss
+const JNAME = ['Perfect', 'Great', 'Good', 'Bad', 'Miss'];
+const DIRNAME = ['haut', 'bas', 'gauche', 'droite'];
+let R = null, rsrc = 'latest', playing = true, rtime = 0, speed = 1, lastTs = 0, loadedIter = {};
+legend($('lg-replay'), [{ name: 'Perfect', color: C.blue }, { name: 'Touché', color: C.aqua }, { name: 'Miss', color: C.red },
+  { name: 'Note à venir', color: C.neutral }, { name: 'Tilt droite', color: C.orange }, { name: 'Tilt haut', color: C.yellow }]);
+
+async function loadReplay(name) {
+  try {
+    const r = await fetch('/replay/' + name + '.json'); if (!r.ok) return;
+    R = await r.json(); rsrc = name; rtime = 0; prepareReplay();
+    loadedIter[name] = R.iteration;
+    const f = R.final;
+    $('replay-meta').textContent = `itération ${R.iteration} · score ${(f.score * 100).toFixed(1)} %` + (f.failed ? ' · échec' : '');
+    document.querySelectorAll('#src-buttons button').forEach(b => b.classList.toggle('on', b.dataset.n === name));
+  } catch (e) { }
+}
+function prepareReplay() {
+  // jugement final de chaque note (tête) : index -> [temps, jugement]
+  R.judge = {}; R.events.forEach(e => { if (!e[4]) R.judge[e[1]] = [e[0], e[3]]; });
+  R.dur = R.song.length / R.hz;
+}
+function renderButtons() {
+  const names = [['initial', 'Avant entraînement'], ['latest', 'Dernier'], ['best', 'Meilleur']];
+  const html = names.filter(n => D.replays[n[0]]).map(n => `<button data-n="${n[0]}" class="${rsrc === n[0] ? 'on' : ''}">${n[1]}${D.replays[n[0]] ? ' (it. ' + D.replays[n[0]].iteration + ')' : ''}</button>`).join(' ');
+  if ($('src-buttons').dataset.h !== html) {
+    $('src-buttons').innerHTML = html; $('src-buttons').dataset.h = html;
+    document.querySelectorAll('#src-buttons button').forEach(b => b.onclick = () => loadReplay(b.dataset.n));
+  }
+  // recharge automatiquement quand une nouvelle version de la source suivie existe
+  const meta = D.replays[rsrc];
+  if (meta && loadedIter[rsrc] !== meta.iteration) loadReplay(rsrc);
+}
+$('play').onclick = () => { playing = !playing; $('play').textContent = playing ? '⏸ Pause' : '▶ Lecture'; };
+$('speed').onchange = e => speed = parseFloat(e.target.value);
+$('scrub').oninput = e => { if (R) rtime = e.target.value / 1000 * R.dur; };
+
+function frame(ts) {
+  if (R) {
+    if (playing) { rtime += (ts - lastTs) / 1000 * speed; if (rtime >= R.dur) rtime = 0; $('scrub').value = rtime / R.dur * 1000; }
+    drawReplay();
+  }
+  lastTs = ts; requestAnimationFrame(frame);
+}
+function drawReplay() {
+  const i = Math.min(R.song.length - 1, Math.floor(rtime * R.hz)), song = R.song[i];
+  // ----- frise : couloirs + traces de tilt
+  const { g, w, h } = setup($('c-replay'));
+  const ahead = 4.5, behind = 1.5, left = 62, right = w - 8;
+  const X = t => left + (t - (song - behind)) / (ahead + behind) * (right - left);
+  const laneH = 30, top = 6;
+  g.font = '11px system-ui'; g.textBaseline = 'middle';
+  const order = [0, 2, 3, 1];                                       // haut, gauche, droite, bas
+  order.forEach((d, row) => {
+    const y = top + row * (laneH + 4);
+    g.fillStyle = '#202020'; g.fillRect(left, y, right - left, laneH);
+    g.fillStyle = C.muted; g.textAlign = 'right'; g.fillText(DIRNAME[d], left - 8, y + laneH / 2);
+  });
+  const M = R.map;
+  for (let k = 0; k < M.t.length; k++) {
+    const t0 = M.t[k], t1 = M.end[k] > M.t[k] ? M.end[k] : t0;
+    if (t1 < song - behind - 0.3 || t0 > song + ahead) continue;
+    const row = order.indexOf(M.dir[k]), y = top + row * (laneH + 4) + 5;
+    const j = R.judge[k], judged = j && j[0] <= song;
+    g.fillStyle = judged ? JCOL[j[1]] : C.neutral;
+    const x0 = X(t0), x1 = Math.max(X(t1), x0 + 10);
+    g.beginPath(); g.roundRect(x0 - 5, y, x1 - x0 + 10, laneH - 10, 4); g.fill();
+  }
+  // tilt
+  const ty = top + 4 * (laneH + 4) + 6, th = h - ty - 22, deg = 35;
+  const Yt = v => ty + th / 2 - v / deg * (th / 2);
+  g.fillStyle = '#202020'; g.fillRect(left, ty, right - left, th);
+  g.strokeStyle = C.grid; g.setLineDash([4, 4]);
+  for (const v of [10, -10]) { g.beginPath(); g.moveTo(left, Yt(v)); g.lineTo(right, Yt(v)); g.stroke(); }
+  g.setLineDash([]);
+  g.fillStyle = C.muted; g.textAlign = 'right'; g.fillText('±10°', left - 8, Yt(10));
+  g.fillText('tilt', left - 8, ty + th / 2);
+  const line = (arr, col) => {
+    g.beginPath(); let started = false;
+    const a = Math.max(0, Math.floor((song - behind) * R.hz)), b = Math.min(arr.length - 1, Math.ceil((song + ahead) * R.hz));
+    for (let n = Math.max(a, 0); n <= Math.min(b, i); n++) {
+      const x = X(R.song[n]), y = Yt(Math.max(-deg, Math.min(deg, arr[n])));
+      started ? g.lineTo(x, y) : g.moveTo(x, y); started = true;
+    }
+    g.strokeStyle = col; g.lineWidth = 2; g.lineJoin = 'round'; g.stroke();
+  };
+  line(R.tr, C.orange); line(R.tu, C.yellow);
+  // ligne de lecture
+  g.strokeStyle = C.text; g.lineWidth = 1; g.beginPath(); g.moveTo(X(song) + .5, top); g.lineTo(X(song) + .5, ty + th); g.stroke();
+  g.fillStyle = C.muted; g.textAlign = 'center'; g.textBaseline = 'top';
+  for (let s = Math.ceil(song - behind); s <= song + ahead; s++) g.fillText(s + ' s', X(s), ty + th + 5);
+
+  // ----- boussole : où penche la feuille, seuils d'appui
+  const cv = setup($('c-compass')), cg = cv.g, cx = cv.w / 2, cy = cv.h / 2, rad = Math.min(cx, cy) - 22, sc = rad / 35;
+  cg.clearRect(0, 0, cv.w, cv.h);
+  const ad = R.ad[i];
+  cg.strokeStyle = C.grid; cg.lineWidth = 1;
+  for (const r of [10, 20, 30]) { cg.beginPath(); cg.arc(cx, cy, r * sc, 0, 7); cg.stroke(); }
+  cg.beginPath(); cg.moveTo(cx - rad, cy); cg.lineTo(cx + rad, cy); cg.moveTo(cx, cy - rad); cg.lineTo(cx, cy + rad); cg.stroke();
+  cg.strokeStyle = C.muted; cg.setLineDash([4, 4]); cg.beginPath(); cg.arc(cx, cy, 10 * sc, 0, 7); cg.stroke(); cg.setLineDash([]);
+  const pos = { 0: [cx, cy - rad - 10], 1: [cx, cy + rad + 10], 2: [cx - rad - 10, cy], 3: [cx + rad + 10, cy] };
+  // prochaine note non jugée
+  let next = -1; for (let k = 0; k < M.t.length; k++) { const j = R.judge[k]; if (!(j && j[0] <= song) && (M.end[k] > M.t[k] ? M.end[k] : M.t[k]) >= song) { next = k; break; } }
+  cg.font = '11px system-ui'; cg.textAlign = 'center'; cg.textBaseline = 'middle';
+  for (const d of [0, 1, 2, 3]) {
+    cg.fillStyle = d === ad ? C.blue : (next >= 0 && M.dir[next] === d ? C.text : C.muted);
+    cg.font = (d === ad || (next >= 0 && M.dir[next] === d)) ? '600 12px system-ui' : '11px system-ui';
+    cg.fillText(DIRNAME[d], pos[d][0], pos[d][1]);
+  }
+  if (next >= 0) {                                                  // cible : où il faut aller
+    const dd = M.dir[next], v = { 0: [0, -1], 1: [0, 1], 2: [-1, 0], 3: [1, 0] }[dd];
+    cg.strokeStyle = C.neutral; cg.lineWidth = 6; cg.lineCap = 'round';
+    cg.beginPath(); cg.moveTo(cx + v[0] * 10 * sc, cy + v[1] * 10 * sc); cg.lineTo(cx + v[0] * 28 * sc, cy + v[1] * 28 * sc); cg.stroke(); cg.lineCap = 'butt';
+  }
+  const px = cx + Math.max(-40, Math.min(40, R.tr[i])) * sc, py = cy - Math.max(-40, Math.min(40, R.tu[i])) * sc;
+  cg.strokeStyle = ad >= 0 ? C.blue : C.muted; cg.lineWidth = 2; cg.beginPath(); cg.moveTo(cx, cy); cg.lineTo(px, py); cg.stroke();
+  cg.fillStyle = ad >= 0 ? C.blue : C.muted; cg.strokeStyle = C.surface; cg.lineWidth = 2;
+  cg.beginPath(); cg.arc(px, py, 7, 0, 7); cg.fill(); cg.stroke();
+  // ----- HUD
+  $('h-time').textContent = Math.max(0, song).toFixed(1) + ' s';
+  $('h-score').textContent = R.score[i]; $('h-combo').textContent = R.combo[i];
+  $('h-hp').textContent = R.hp[i]; $('h-hpbar').style.width = R.hp[i] + '%';
+  $('h-hpbar').style.background = R.hp[i] < 30 ? C.red : C.blue;
+}
+
+/* ---------- boucle de rafraîchissement ---------- */
+async function poll() {
+  try {
+    const r = await fetch('/data.json'); D = await r.json();
+    render(); renderButtons();
+  } catch (e) { $('status').textContent = 'serveur injoignable'; $('dot').className = 'dot'; }
+}
+['c-score', 'c-judg', 'c-ret', 'c-fail', 'c-std'].forEach(hookChart);
+addEventListener('resize', () => { render(); });
+poll(); setInterval(poll, 2000); requestAnimationFrame(frame);
+</script>
+</body>
+</html>

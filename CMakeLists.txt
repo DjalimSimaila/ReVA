@@ -42,9 +42,13 @@ target_include_directories(CoursOpenCv PUBLIC include ${OpenCV_INCLUDE_DIRS} ${G
 enable_testing()
 add_executable(reva_tests tests/tests.cpp
   src/game/game.cpp src/game/session.cpp src/game/lanes.cpp
-  src/pose/pose.cpp src/pose/tilt.cpp src/ai/policy.cpp)
+  src/pose/pose.cpp src/pose/tilt.cpp src/ai/policy.cpp
+  src/game/duel.cpp src/net/duelLink.cpp src/net/net.cpp)
 target_include_directories(reva_tests PRIVATE include ${OpenCV_INCLUDE_DIRS})
 target_link_libraries(reva_tests ${OpenCV_LIBS})
+if(WIN32)
+  target_link_libraries(reva_tests ws2_32)
+endif()
 add_test(NAME reva_tests COMMAND reva_tests)
 
 # IA : fait jouer un modèle sur une map, sans caméra ni rendu.
@@ -54,6 +58,14 @@ add_executable(reva_sim tools/simulate.cpp
   src/pose/tilt.cpp)
 target_include_directories(reva_sim PRIVATE include ${OpenCV_INCLUDE_DIRS})
 target_link_libraries(reva_sim ${OpenCV_LIBS})
+
+# Apprentissage par renforcement : le vrai jeu (sans rendu) en bibliothèque pour Python
+# (ctypes, tools/rl.py) -> build/libreva_rlenv.so
+add_library(reva_rlenv SHARED tools/rlenv.cpp
+  src/ai/policy.cpp src/game/game.cpp src/game/session.cpp src/pose/tilt.cpp)
+set_target_properties(reva_rlenv PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories(reva_rlenv PRIVATE include ${OpenCV_INCLUDE_DIRS})
+target_link_libraries(reva_rlenv ${OpenCV_LIBS})
 
 # Validation sur données réelles (image, vidéo, caméra), sans fenêtre OpenGL :
 #   ./reva_bench ../data/input.jpg ../data/input_camera.yaml --sortie resultat.png

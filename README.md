@@ -56,6 +56,47 @@ Les programmes se lancent depuis `build/` : les chemins par défaut (`../assets`
 | `--donnees dir` | enregistre chaque partie jouée (tilt, notes, jugements, score) dans `dir` pour entraîner l'IA |
 | `--ia-modele dir` | l'IA (`policy.bin` + `policy.json` de `tools/train.py`) joue à la place du tilt ; `REVA_IA_DEBUG=1` affiche ses actions |
 | `--spectateur` | avec `--ia-modele` : sans caméra, feuille virtuelle penchée par l'IA sur fond VR ; seul argument : la map |
+
+### Mode duel (deux joueurs)
+
+Deux instances du jeu, une fenêtre par joueur, sur la même machine. Chaque joueur a sa propre
+source (webcam, caméra du casque ou IA), sa calibration, son casque et son score. Les
+instances s'échangent seulement leur état (score, combo, PV) par UDP sur 127.0.0.1 :
+
+```sh
+cd build
+./CoursOpenCv --duel 1 <args du joueur 1>      # dans un terminal
+./CoursOpenCv --duel 2 <args du joueur 2>      # dans un autre (ou tools/duel.sh "..." "...")
+```
+
+Chacun calibre sa feuille ; quand les deux sont prêts, le départ est commun (3 s). Le panneau
+en haut à gauche montre le score de l'adversaire et l'écart ; à la fin, VICTOIRE / DEFAITE /
+EGALITE (celui qui n'a pas échoué gagne, sinon le meilleur score). `R` rejoue : les deux
+joueurs doivent rejouer. Le joueur 2 sans casque n'a pas de son (une seule musique, côté PC du
+joueur 1). Port de base : `--duel-port` (47100 + numéro - 1).
+
+| Combinaison | Joueur 1 | Joueur 2 |
+|---|---|---|
+| Humain contre IA | `0 camera.yaml map.json` | `--ia-modele modele_rl --spectateur map.json` |
+| Deux webcams | `0 cam0.yaml map.json` | `1 cam1.yaml map.json` |
+| Casque + webcam | `http://127.0.0.1:8080/ auto map.json --casque 127.0.0.1:18081` | `0 cam.yaml map.json` |
+| Deux casques | `http://127.0.0.1:8080/ auto map.json --casque 127.0.0.1:18081` | `http://127.0.0.1:8081/ auto map.json --casque 127.0.0.1:18082` |
+| IA contre IA | `--ia-modele modele_rl --spectateur map.json` | `--ia-modele modele --spectateur map.json` |
+
+### Entraînement par renforcement (IA)
+
+```sh
+nix develop
+cmake -S . -B build && cmake --build build      # construit build/libreva_rlenv.so
+python3 tools/rl.py build/modele_rl --ouvrir    # PPO sur maps aléatoires + tableau de bord
+./build/CoursOpenCv --ia-modele build/modele_rl --spectateur assets/maps/demo.json
+```
+
+Le tableau de bord (http://127.0.0.1:8765) montre en direct le score (entraînement et
+validation), la répartition des jugements, la récompense, l'exploration, la validation par
+map (dont les vraies maps, jamais vues à l'entraînement) et un replay de l'IA sur une map
+fixe (avant entraînement, dernier, meilleur). Le meilleur modèle est écrit dans
+`build/modele_rl/` (`policy.bin`/`policy.json`), le dernier dans `dernier/`.
 | `-h`, `--help` | aide |
 
 Exemples, avec les données du sujet ([input.jpg](https://mavromatis.org/ravm/input.jpg), [input.mp4](https://mavromatis.org/ravm/input.mp4), [input_camera.yaml](https://mavromatis.org/ravm/input_camera.yaml)) placées dans `data/` :

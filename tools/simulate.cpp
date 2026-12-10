@@ -61,6 +61,13 @@ int main(int argc, char** argv) {
     }
     session.update(now);
     for (const reva::NoteEvent& e : game.takeNoteEvents()) {
+      if (e.judgement == reva::Miss && std::getenv("REVA_SIM_MISS")) {
+        const reva::Note& n = map.notes[e.note];
+        const double prevEnd = e.note ? std::max(map.notes[e.note - 1].hitTime, map.notes[e.note - 1].endTime) : -1;
+        std::printf("  Miss note %d a %.2f s dir %d %s%s ecart avec la precedente %.2f s\n", e.note,
+                    n.hitTime, n.dir, n.isHold() ? "HOLD " : "", e.tail ? "(queue)" : "",
+                    n.hitTime - prevEnd);
+      }
       if (e.tail) {
         ++holdTails;
         tailsOk += e.judgement != reva::Miss;
