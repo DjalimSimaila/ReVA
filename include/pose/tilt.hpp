@@ -46,8 +46,9 @@ namespace reva {
         /// Anticipation (caméra seulement) : l'appui part dès que, à la vitesse actuelle,
         /// le seuil serait franchi dans moins de leadSec. Compense le retard du retour
         /// son/image. 0 : désactivée.
-        double leadSec = 0.045;
+        double leadSec = 0.080;
         double leadMinSpeed = 40.0;  ///< deg/s : en dessous (tremblement), pas d'anticipation
+        double leadFloorDeg = 3.0;   ///< angle minimal pour anticiper
       };
 
       TiltDetector() = default;
@@ -106,6 +107,7 @@ namespace reva {
       double tiltRight_ = 0.0, tiltUp_ = 0.0;
       int activeDir_ = -1;
       double pressTime_ = 0.0;  ///< date du dernier appui (peut être anticipée)
+      bool pending_ = false;    ///< appui anticipé, seuil de relâchement pas encore atteint
       std::vector<TapEvent> taps_;
   };
 

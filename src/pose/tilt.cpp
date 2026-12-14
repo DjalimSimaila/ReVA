@@ -151,7 +151,11 @@ namespace reva {
     if (activeDir_ >= 0) {
       const double c = component(activeDir_, tiltRight_, tiltUp_);
       const double prev = component(activeDir_, prevRight, prevUp);
-      if (c < p_.exitDeg) {
+      if (c >= p_.exitDeg) pending_ = false;
+      // Appui anticipé : on est encore sous exitDeg, on ne relâche que si le geste
+      // s'arrête ou repart en arrière.
+      const bool stillRising = pending_ && c > prev;
+      if (c < p_.exitDeg && !stillRising) {
         const bool crossed = prev > p_.exitDeg && prev - c > 1e-9;
         release(crossed ? prevT + (t - prevT) * (prev - p_.exitDeg) / (prev - c) : t);
       }
@@ -166,8 +170,7 @@ namespace reva {
       const double prev = component(d, prevRight, prevUp);
       const double speed = t > prevT ? (c - prev) / (t - prevT) : 0.0;
       const bool crossed = c > p_.enterDeg;
-      // Au-dessus de exitDeg seulement, sinon l'appui serait relâché aussitôt.
-      const bool imminent = !crossed && leadSec > 0.0 && c > p_.exitDeg &&
+      const bool imminent = !crossed && leadSec > 0.0 && c > p_.leadFloorDeg &&
           speed > p_.leadMinSpeed && c + speed * leadSec > p_.enterDeg;
       if (!crossed && !imminent) continue;
 
@@ -181,6 +184,7 @@ namespace reva {
       release(tapT);  // passage direct d'une direction à une autre
       activeDir_ = d;
       pressTime_ = tapT;
+      pending_ = imminent && c < p_.exitDeg;
       taps_.push_back({d, tapT, true});
       break;
     }

@@ -336,6 +336,8 @@ int run(int argc, char* argv[]) {
   // casque ou pas du tout.
   if (duelPlayer == 2 && !headset) audio.setVolume(0.f);
   double audioOffset = 0.0;
+  // Avance de la musique sur l'image, pour compenser le retard de la sortie son (F7/F8).
+  double avSync = 0.0;
 
   // Son dans le casque : la musique et les sons de frappe lui sont envoyés à chaque
   // connexion (et à chaque changement de map), puis il suit l'horloge du jeu. Sans
@@ -413,6 +415,11 @@ int run(int argc, char* argv[]) {
     if (glPollKey(GLFW_KEY_N) && tracking) tracking->recalibrate();
     if (glPollKey(GLFW_KEY_X) && tracking) tracking->flipX();
     if (glPollKey(GLFW_KEY_Y) && tracking) tracking->flipY();
+    const bool audioEarlier = glPollKey(GLFW_KEY_F8), audioLater = glPollKey(GLFW_KEY_F7);
+    if (audioEarlier || audioLater) {
+      avSync += audioEarlier ? 0.03 : -0.03;
+      std::cout << "Avance du son : " << std::lround(avSync * 1000.0) << " ms" << std::endl;
+    }
     const bool later = glPollKey(GLFW_KEY_PAGE_UP), sooner = glPollKey(GLFW_KEY_PAGE_DOWN);
     if (later || sooner) {
       latency += later ? 0.005 : -0.005;
@@ -639,7 +646,7 @@ int run(int argc, char* argv[]) {
     }  // fin du jeu (hors menu)
 
     // 4) Son
-    audio.sync(session.songTime(now) + audioOffset,
+    audio.sync(session.songTime(now) + audioOffset + avSync,
                !inMenu && session.phase() == reva::GameSession::Play &&
                session.clock().running(now));
     const int strong = game.count(reva::Perfect) + game.count(reva::Great);
@@ -656,7 +663,7 @@ int run(int argc, char* argv[]) {
       if (game.count(reva::Miss) > seenMisses) headset->sendReliable("S 2\n");
       if (now - lastClock >= 0.05) {
         lastClock = now;
-        headset->sendClock(session.songTime(now),
+        headset->sendClock(session.songTime(now) + avSync,
                            session.phase() == Session::Play && session.clock().running(now));
       }
       const bool mute = headset->connected() && !keepPcSound;

@@ -19,7 +19,7 @@ namespace reva {
   namespace {
 
     constexpr int RATE = 48000;
-    constexpr double RESYNC_SEC = 0.06;  // écart musique/jeu toléré avant recalage
+    constexpr double RESYNC_SEC = 0.025;  // écart musique/jeu toléré avant recalage
 
     void addNoiseBurst(std::vector<float>& pcm, size_t start, double dur, float gain) {
       unsigned state = 12345;
