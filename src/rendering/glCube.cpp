@@ -1407,6 +1407,11 @@ void glSetWindowPos(int x, int y) {
   if (window) glfwSetWindowPos(window, x, y);
 }
 
+// Rapport largeur/hauteur de la vue caméra : la projection (tirée de K) est calculée pour lui.
+// La fenêtre peut avoir une autre forme : le rendu est alors centré avec des bandes noires,
+// sans toucher au traitement (la pose et le jeu ne dépendent pas de la fenêtre).
+static float baseAspect = 4.f / 3.f;
+
 bool glCubeInit(const CameraParams& cam, cv::Size size) {
   if (!glfwInit()) {
     std::cerr << "Impossible d'initialiser GLFW" << std::endl;
@@ -1415,7 +1420,8 @@ bool glCubeInit(const CameraParams& cam, cv::Size size) {
   glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
   glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
   glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-  glfwWindowHint(GLFW_RESIZABLE, GLFW_FALSE);  
+  glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);  // taille libre ; le rendu garde le rapport de la caméra
+  baseAspect = size.height > 0 ? (float)size.width / size.height : 4.f / 3.f;
   window = glfwCreateWindow(size.width, size.height, "Reva OpenGL", nullptr, nullptr);
   if (!window) {
     std::cerr << "Impossible de creer la fenetre OpenGL" << std::endl;
@@ -1547,6 +1553,18 @@ bool glCubeDraw(bool found, const cv::Mat& rvec, const cv::Mat& tvec) {
   glViewport(0, 0, fbW, fbH);
   glClearColor(BACKGROUND.r, BACKGROUND.g, BACKGROUND.b, 1.f);
   glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+  // Zone de rendu : plus grand rectangle au rapport de la caméra, centré dans la fenêtre.
+  int vpX = 0, vpY = 0, vpW = fbW, vpH = fbH;
+  if (fbW > 0 && fbH > 0) {
+    if ((float)fbW > fbH * baseAspect) {
+      vpW = std::max(1, (int)std::lround(fbH * baseAspect));
+      vpX = (fbW - vpW) / 2;
+    } else {
+      vpH = std::max(1, (int)std::lround(fbW / baseAspect));
+      vpY = (fbH - vpH) / 2;
+    }
+  }
+  glViewport(vpX, vpY, vpW, vpH);
 
   // Upload lazy : le contexte OpenGL est courant ici. En mode VR l'image caméra n'est
   // pas affichée : elle sera envoyée au retour du passthrough (bgDirty reste vrai).
@@ -1596,13 +1614,13 @@ bool glCubeDraw(bool found, const cv::Mat& rvec, const cv::Mat& tvec) {
   // Scène AR de démonstration (cube éclairé, axes, cercles aux coins). Touche C.
   drawArScene();
 
-  drawHud(fbW, fbH);
-  drawInfo(fbW, fbH);
+  drawHud(vpW, vpH);
+  drawInfo(vpW, vpH);
 
   if (mirrorEnabled && rhythmReady) {
-    renderMirror(fbW, fbH);
-    glViewport(0, 0, fbW, fbH);
+    renderMirror(vpW, vpH);
   }
+  glViewport(0, 0, fbW, fbH);  // capture, enregistrement et indicateur : fenêtre entière
 
   static const double captureEvery = std::getenv("REVA_CAPTURE_EVERY")
       ? std::atof(std::getenv("REVA_CAPTURE_EVERY")) : 0.0;
