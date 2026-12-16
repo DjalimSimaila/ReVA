@@ -42,7 +42,7 @@ Les programmes se lancent depuis `build/` : les chemins par défaut (`../assets`
 ./CoursOpenCv [source] [camera.yaml] [map.json] [latence_ms] [options]
 ```
 
-`source` : numéro de caméra (`0`), périphérique (`/dev/video9` pour DroidCam), **image fixe** (`.jpg`, `.png`, `.bmp`...), fichier vidéo ou URL (caméra du Quest `http://127.0.0.1:8080/`, flux DroidCam...). `camera.yaml` peut valoir `auto` pour récupérer la calibration du casque. Par défaut : `0`, `../input_camera.yaml`, pas de map (menu, voir ci-dessous), 60 ms. Avec une map en argument, la partie démarre directement (scripts, duel) ; `''` permet de sauter l'argument pour donner la latence.
+`source` : numéro de caméra (`0`), périphérique (`/dev/video9` pour DroidCam), **image fixe** (`.jpg`, `.png`, `.bmp`...), fichier vidéo ou URL (caméra du Quest `http://127.0.0.1:8080/`, flux DroidCam...). `camera.yaml` peut valoir `auto` pour récupérer la calibration du casque. Par défaut : `0`, `../input_camera.yaml`, pas de map (menu, voir ci-dessous), 140 ms. Avec une map en argument, la partie démarre directement (scripts, duel) ; `''` permet de sauter l'argument pour donner la latence.
 
 | Option | Effet |
 |---|---|
@@ -105,7 +105,9 @@ joueur 1). Port de base : `--duel-port` (47100 + numéro - 1).
 | Humain contre IA | `0 camera.yaml map.json` | `--ia-modele modele_rl --spectateur map.json` |
 | Deux webcams | `0 cam0.yaml map.json` | `1 cam1.yaml map.json` |
 | Casque + webcam | `http://127.0.0.1:8080/ auto map.json --casque 127.0.0.1:18081` | `0 cam.yaml map.json` |
-| Deux casques | `http://127.0.0.1:8080/ auto map.json --casque 127.0.0.1:18081` | `http://127.0.0.1:8081/ auto map.json --casque 127.0.0.1:18082` |
+| Deux casques | `http://127.0.0.1:8080/ auto map.json --casque 127.0.0.1:18081` | `http://127.0.0.1:8082/ auto map.json --casque 127.0.0.1:18083` |
+
+Avec deux casques branchés en USB, `quest/build.sh` installe sur les deux et relie les ports par casque (n°i : caméra `8080+2i`, pose `<pose>+2i`) ; il affiche les commandes `--duel` à lancer. `SERIAL="s1 s2"` limite à certains casques (`adb devices`).
 | IA contre IA | `--ia-modele modele_rl --spectateur map.json` | `--ia-modele modele --spectateur map.json` |
 
 ### Entraînement par renforcement (IA)
@@ -213,7 +215,7 @@ Le masque n'est pas toujours propre : ici il a des trous à cause de l'ombre.
 
 On prend le plus grand contour du masque et on le simplifie (`approxPolyDP`) jusqu'à n'avoir que 4 points. Ensuite on numérote les coins de 0 à 3 dans le sens horaire en repère écran : 0 = haut-gauche, 1 = haut-droit, 2 = bas-droit, 3 = bas-gauche.
 
-![Coins numérotés de 0 à 3](<images/Approx Poly.png>)
+![Coins numérotés de 0 à 3](images/Approx_Poly.png)
 
 ## 3. Calculer la position de la feuille (`estimatePose`)
 
@@ -250,7 +252,6 @@ Nous avons implémenté un affichage basique d’un cube à partir du plan obten
 ## 8. Filtre de Kalman
 
 Nous avons ajouté un filtre de Kalman qui suit les points du quadrilatère détecté et permettra dans le futur de lisser leurs positions.
-<video src="https://github.com/DjalimSimaila/ReVA/raw/main/images/kalman.mp4" controls muted loop width="640"></video>
 
 [Voir la vidéo](images/kalman.mp4)
 

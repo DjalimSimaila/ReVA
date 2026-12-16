@@ -163,6 +163,8 @@ void printUsage() {
       "  --vr                 mode VR : skybox en fond a la place de la camera (touche B)\n"
       "  --casque ip[:port]   envoie la pose et l'image du jeu a l'app Quest\n"
       "  --son-pc             garde le son sur le PC avec --casque\n"
+      "  --avance-son ms      avance du son sur l'image au depart (defaut -300 ; F7/F8 : -/+10 ms ; le Quest 3S\n"
+      "                       et le Quest 3 n'ont pas la meme latence audio)\n"
       "  --donnees dir        enregistre chaque partie (tilt, notes, score) pour l'IA\n"
       "  --ia-modele dir      l'IA joue a la place du tilt (dir : policy.bin + policy.json)\n"
       "  --duel 1|2           duel : cette instance est le joueur 1 ou 2 ; lancer l'autre\n"
@@ -182,11 +184,13 @@ int run(int argc, char* argv[]) {
   std::string headsetAddr, recordPath, datasetDir, aiModelDir;
   bool keepPcSound = false, fpsAtStart = false, vrAtStart = false, spectator = false;
   int duelPlayer = 0, duelPort = 47100;
+  double initialAvSyncMs = -300.0;  // Quest 3S (mesuré à l'oreille)
   int forceAr = -1, forceMirror = -1;  // -1 : automatique
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     if (a == "--casque" && i + 1 < argc) headsetAddr = argv[++i];
     else if (a == "--son-pc") keepPcSound = true;
+    else if (a == "--avance-son" && i + 1 < argc) initialAvSyncMs = std::atof(argv[++i]);
     else if (a == "--enregistrer" && i + 1 < argc) recordPath = argv[++i];
     else if ((a == "--donnees" || a == "--dataset") && i + 1 < argc) datasetDir = argv[++i];
     else if (a == "--ia-modele" && i + 1 < argc) aiModelDir = argv[++i];
@@ -337,7 +341,7 @@ int run(int argc, char* argv[]) {
   if (duelPlayer == 2 && !headset) audio.setVolume(0.f);
   double audioOffset = 0.0;
   // Avance de la musique sur l'image, pour compenser le retard de la sortie son (F7/F8).
-  double avSync = 0.0;
+  double avSync = initialAvSyncMs / 1000.0;
 
   // Son dans le casque : la musique et les sons de frappe lui sont envoyés à chaque
   // connexion (et à chaque changement de map), puis il suit l'horloge du jeu. Sans
@@ -417,7 +421,7 @@ int run(int argc, char* argv[]) {
     if (glPollKey(GLFW_KEY_Y) && tracking) tracking->flipY();
     const bool audioEarlier = glPollKey(GLFW_KEY_F8), audioLater = glPollKey(GLFW_KEY_F7);
     if (audioEarlier || audioLater) {
-      avSync += audioEarlier ? 0.03 : -0.03;
+      avSync += audioEarlier ? 0.01 : -0.01;
       std::cout << "Avance du son : " << std::lround(avSync * 1000.0) << " ms" << std::endl;
     }
     const bool later = glPollKey(GLFW_KEY_PAGE_UP), sooner = glPollKey(GLFW_KEY_PAGE_DOWN);

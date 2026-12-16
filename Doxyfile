@@ -6,17 +6,19 @@
 PROJECT_NAME           = "ReVA"
 PROJECT_BRIEF          = "Réalité augmentée sur feuille A4 : suivi, pose, jeu de rythme à inclinaison"
 OUTPUT_DIRECTORY       = build/doc
-OUTPUT_LANGUAGE        = French
+OUTPUT_LANGUAGE        = English
 INPUT_ENCODING         = UTF-8
 
 INPUT                  = README.md \
+                         quest/README.md \
                          docs \
                          include \
                          src \
                          tools/bench.cpp
 FILE_PATTERNS          = *.hpp *.cpp *.md
 RECURSIVE              = YES
-EXCLUDE                = src/audio/miniaudio.cpp
+EXCLUDE                = src/audio/miniaudio.cpp \
+                         include/nlohmann
 USE_MDFILE_AS_MAINPAGE = README.md
 IMAGE_PATH             = images docs
 EXAMPLE_PATH           = .
