@@ -44,7 +44,7 @@ add_executable(reva_tests tests/tests.cpp
   src/game/game.cpp src/game/session.cpp src/game/lanes.cpp
   src/pose/pose.cpp src/pose/tilt.cpp src/ai/policy.cpp
   src/game/duel.cpp src/net/duelLink.cpp src/net/net.cpp
-  src/game/mapCatalog.cpp src/game/menu.cpp)
+  src/game/mapCatalog.cpp src/game/menu.cpp src/game/leaderboard.cpp)
 target_include_directories(reva_tests PRIVATE include ${OpenCV_INCLUDE_DIRS})
 target_link_libraries(reva_tests ${OpenCV_LIBS})
 if(nlohmann_json_FOUND)

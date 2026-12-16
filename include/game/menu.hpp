@@ -1,7 +1,7 @@
 /**
  * @file menu.hpp
- * @brief Menu de départ : écran titre (Démarrer, Options, Quitter) -> choix de la map ->
- *        choix du mode (seulement si la map en propose plusieurs).
+ * @brief Menu de départ : écran titre (Démarrer, Options, Classements, Quitter) -> choix de
+ *        la map -> choix du mode (seulement si la map en propose plusieurs).
  *
  * Logique pure (ni OpenGL ni clavier) : main traduit les touches et les boutons des manettes en
  * up/down/confirm/back et affiche lines() dans le HUD.
@@ -9,6 +9,7 @@
 #ifndef MENU_HPP
 #define MENU_HPP
 
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -20,10 +21,17 @@ namespace reva {
 
   class Menu {
     public:
-      enum Screen { Title, Options, Maps, Modes };
+      enum Screen { Title, Options, Maps, Modes, ScoreMaps, Scores };
       enum Action { None, Play, Quit };
 
-      explicit Menu(std::vector<MapEntry> maps) : maps_(std::move(maps)) {}
+      explicit Menu(std::vector<MapEntry> maps);
+
+      /// Un classement par chart : titre de la map, suivi du mode si elle en a plusieurs.
+      struct Chart { std::string title, path; };
+      const std::vector<Chart>& charts() const { return charts_; }
+      /// Lignes du classement d'un chart, demandées à l'ouverture de l'écran Scores.
+      using ScoreProvider = std::function<std::vector<std::string>(const std::string& chart)>;
+      void setScoreProvider(ScoreProvider p) { scoreProvider_ = std::move(p); }
 
       void up();
       void down();
@@ -54,9 +62,13 @@ namespace reva {
       int& cursor();
 
       std::vector<MapEntry> maps_;
+      std::vector<Chart> charts_;
+      ScoreProvider scoreProvider_;
+      std::vector<std::string> scoreLines_;  ///< classement affiché (écran Scores)
       Screen screen_ = Title;
       RhythmGame::Mode gameplay_ = RhythmGame::Position;
-      int titleCursor_ = 0, optionCursor_ = 0, mapCursor_ = 0, modeCursor_ = 0;
+      int titleCursor_ = 0, optionCursor_ = 0, mapCursor_ = 0, modeCursor_ = 0,
+          scoreCursor_ = 0;
   };
 
 }

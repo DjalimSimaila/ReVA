@@ -6,11 +6,18 @@
 namespace reva {
 
   namespace {
-    const char* const titleItems[] = {"Demarrer", "Options", "Quitter"};
+    const char* const titleItems[] = {"Demarrer", "Options", "Classements", "Quitter"};
 
     const char* gameplayName(RhythmGame::Mode m) {
       return m == RhythmGame::Position ? "Controle : Inclinaison" : "Controle : Tap + retour";
     }
+  }
+
+  Menu::Menu(std::vector<MapEntry> maps) : maps_(std::move(maps)) {
+    for (const MapEntry& map : maps_)
+      for (const MapMode& mode : map.modes)
+        charts_.push_back({map.modes.size() > 1 ? map.title + " - " + mode.name : map.title,
+                           mode.chart});
   }
 
   int Menu::count() const {
@@ -19,6 +26,8 @@ namespace reva {
       case Options: return 2;  // contrôle, retour
       case Maps:    return (int)maps_.size();
       case Modes:   return selectedMap() ? (int)selectedMap()->modes.size() : 0;
+      case ScoreMaps: return (int)charts_.size();
+      case Scores:  return 0;  // rien à choisir
     }
     return 0;
   }
@@ -28,7 +37,9 @@ namespace reva {
       case Title:   return titleCursor_;
       case Options: return optionCursor_;
       case Maps:    return mapCursor_;
-      case Modes:   break;
+      case ScoreMaps: return scoreCursor_;
+      case Modes:
+      case Scores:  break;
     }
     return modeCursor_;
   }
@@ -46,8 +57,8 @@ namespace reva {
   Menu::Action Menu::confirm() {
     switch (screen_) {
       case Title:
-        if (titleCursor_ == 2) return Quit;
-        screen_ = titleCursor_ == 1 ? Options : Maps;
+        if (titleCursor_ == 3) return Quit;
+        screen_ = titleCursor_ == 1 ? Options : titleCursor_ == 2 ? ScoreMaps : Maps;
         optionCursor_ = 0;
         return None;
       case Options:
@@ -64,13 +75,23 @@ namespace reva {
         return None;
       case Modes:
         return selectedMode() ? Play : None;
+      case ScoreMaps:
+        if (charts_.empty()) return None;
+        scoreLines_ = scoreProvider_ ? scoreProvider_(charts_[scoreCursor_].path)
+                                     : std::vector<std::string>();
+        screen_ = Scores;
+        return None;
+      case Scores:
+        screen_ = ScoreMaps;
+        return None;
     }
     return None;
   }
 
   void Menu::back() {
     if (screen_ == Modes) screen_ = Maps;
-    else if (screen_ == Maps || screen_ == Options) screen_ = Title;
+    else if (screen_ == Scores) screen_ = ScoreMaps;
+    else screen_ = Title;
   }
 
   void Menu::returnToModes() {
@@ -116,6 +137,18 @@ namespace reva {
           for (const MapMode& m : selectedMap()->modes) items.push_back(m.name);
         cur = modeCursor_;
         break;
+      case ScoreMaps:
+        out = {"Classements", ""};
+        if (charts_.empty()) out.push_back("Aucune map dans assets/maps");
+        for (const Chart& c : charts_) items.push_back(c.title);
+        cur = scoreCursor_;
+        break;
+      case Scores:
+        out = {"Classement", charts_[scoreCursor_].title, ""};
+        out.insert(out.end(), scoreLines_.begin(), scoreLines_.end());
+        out.push_back("");
+        out.push_back("Retour/Gauche : precedent   Echap : quitter");
+        return out;
     }
 
     // Fenêtre glissante autour du curseur.

@@ -46,6 +46,12 @@ bool glPollTiltPlaneToggle();    ///< touche T
 /// Autre touche (code GLFW) pressée depuis le dernier appel.
 bool glPollKey(int key);
 
+/// Saisie de texte : les touches n'agissent plus comme raccourcis (sauf Entrée, Tab, F12 et
+/// Échap) et les caractères tapés sont mis en file pour glTakeText.
+void glSetTextInput(bool enabled);
+/// Texte tapé depuis le dernier appel (UTF-8) ; '\b' : effacer un caractère.
+std::string glTakeText();
+
 /// Lignes de texte (ASCII) centrées par-dessus la scène ; vide = rien.
 void glSetHud(const std::vector<std::string>& lines);
 

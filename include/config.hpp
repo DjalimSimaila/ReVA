@@ -73,6 +73,8 @@ namespace config {
   constexpr const char* DEFAULT_CAMERA_YAML = "../input_camera.yaml";
   /// Dossier parcouru par le menu (voir game/mapCatalog.hpp) quand aucune map n'est donnée.
   constexpr const char* MAPS_DIR = "../assets/maps";
+  /// Classements de toutes les maps (voir game/leaderboard.hpp), ouvrable dans Excel.
+  constexpr const char* LEADERBOARD_PATH = "../assets/leaderboard.csv";
   constexpr const char* DEFAULT_LATENCY_MS = "140";
   ///@}
 

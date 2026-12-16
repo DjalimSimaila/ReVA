@@ -227,6 +227,8 @@ bool pauseToggleRequested = false;
 bool tiltPlaneToggleRequested = false;
 bool flatGameToggleRequested = false;
 std::set<int> pressedKeys;   // autres touches, lues par glPollKey
+bool textInput = false;      // saisie du pseudo : lettres lues comme du texte
+std::string typedText;       // UTF-8, '\b' pour effacer
 
 // HUD texte (plein écran, par-dessus la scène) : redessiné seulement s'il change.
 std::vector<std::string> hudLines;
@@ -485,6 +487,13 @@ void rhythmKeyCallback(GLFWwindow*, int key, int scancode, int action, int) {
     return;
   }
 
+  if (textInput) {  // saisie : les raccourcis (Q quitte, M menu...) sont désactivés
+    if (key == GLFW_KEY_BACKSPACE && action != GLFW_RELEASE) typedText += '\b';
+    if (key != GLFW_KEY_ENTER && key != GLFW_KEY_KP_ENTER && key != GLFW_KEY_TAB &&
+        key != GLFW_KEY_F12)
+      return;
+  }
+
   if (action != GLFW_PRESS) return;
   pressedKeys.insert(key);
   if (key == GLFW_KEY_R) resetRequested = true;
@@ -494,6 +503,18 @@ void rhythmKeyCallback(GLFWwindow*, int key, int scancode, int action, int) {
   if (key == GLFW_KEY_G) flatGameToggleRequested = true;
   if (key == GLFW_KEY_F12) captureRequested = true;
   if (key == GLFW_KEY_Q) quitRequested = true;
+}
+
+// Callback GLFW : caractère tapé, selon la disposition du clavier. Au-delà de U+07FF (pas
+// de lettre utile au pseudo), ignoré.
+void textCallback(GLFWwindow*, unsigned int c) {
+  if (!textInput) return;
+  if (c < 0x80) {
+    typedText += (char)c;
+  } else if (c < 0x800) {
+    typedText += (char)(0xC0 | (c >> 6));
+    typedText += (char)(0x80 | (c & 0x3F));
+  }
 }
 
 // Capture de la fenêtre en PNG (F12, ou toutes les REVA_CAPTURE_EVERY secondes).
@@ -1390,6 +1411,17 @@ bool glPollKey(int key) {
   return pressedKeys.erase(key) > 0;
 }
 
+void glSetTextInput(bool enabled) {
+  if (enabled != textInput) typedText.clear();
+  textInput = enabled;
+}
+
+std::string glTakeText() {
+  std::string text;
+  text.swap(typedText);
+  return text;
+}
+
 void glSetHud(const std::vector<std::string>& lines) {
   if (lines == hudLines) return;
   hudLines = lines;
@@ -1451,6 +1483,7 @@ bool glCubeInit(const CameraParams& cam, cv::Size size) {
   }
   glfwMakeContextCurrent(window);  
   glfwSetKeyCallback(window, rhythmKeyCallback);
+  glfwSetCharCallback(window, textCallback);
   glfwSwapInterval(1);  // le rendu suit l'écran, plus la caméra
 
   glewExperimental = GL_TRUE;

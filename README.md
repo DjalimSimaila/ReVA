@@ -59,9 +59,13 @@ Les programmes se lancent depuis `build/` : les chemins par défaut (`../assets`
 
 ### Menu : options, map, mode
 
-Sans map en argument, le jeu s'ouvre sur un menu affiché dans la fenêtre et dans le casque : **Démarrer → choix de la map** (→ choix du mode, seulement si la map en a plusieurs), **Options**, **Quitter**. On s'y déplace au clavier : `↑`/`↓` pour choisir, `Entrée` ou `→` pour valider, `Retour arrière` ou `←` pour revenir. Avec le casque (`--casque`), on utilise les **manettes du Quest** : stick haut/bas pour choisir, `A`/`X` ou la gâchette pour valider, `B`/`Y` pour revenir. Le bouton menu de la manette gauche ramène au menu en jeu, et `A`/`X` rejoue en fin de partie. Ça marche même si la feuille est mal détectée. En jeu, `M` ramène au menu.
+Sans map en argument, le jeu s'ouvre sur un menu affiché dans la fenêtre et dans le casque : **Démarrer → choix de la map** (→ choix du mode, seulement si la map en a plusieurs), **Options**, **Classements**, **Quitter**. On s'y déplace au clavier : `↑`/`↓` pour choisir, `Entrée` ou `→` pour valider, `Retour arrière` ou `←` pour revenir. Avec le casque (`--casque`), on utilise les **manettes du Quest** : stick haut/bas pour choisir, `A`/`X` ou la gâchette pour valider, `B`/`Y` pour revenir. Le bouton menu de la manette gauche ramène au menu en jeu, et `A`/`X` rejoue en fin de partie. Ça marche même si la feuille est mal détectée. En jeu, `M` ramène au menu.
 
 **Options → Contrôle** : *Inclinaison* (par défaut : être penché du bon côté quand la note arrive) ou *Tap + retour* (entrer dans la direction au bon moment puis revenir au neutre). En jeu, `H` change aussi de contrôle, et l'option suit.
+
+**Classements** : un classement par map (un par mode si la map en a plusieurs), les 10 meilleurs scores. À la fin d'une partie réussie, le jeu demande un pseudo (12 caractères, le précédent est proposé) : `Entrée` enregistre le score, sous le nom *Anonyme* si le pseudo est vide, et `Tab` continue sans enregistrer (manettes : `A`/`X` et `B`/`Y`). Pendant la saisie, les raccourcis lettres sont désactivés. Les parties échouées et celles de l'IA ne sont pas classées.
+
+Les scores sont gardés dans `assets/leaderboard.csv` (créé au premier score, code : `game/leaderboard.hpp`), qui s'ouvre directement dans Excel : une ligne par partie, toutes maps confondues. Le classement ne montre que la meilleure partie de chaque pseudo. Pour retirer un score, supprimer sa ligne et réenregistrer en CSV (séparateur `;`). Si le fichier est ouvert dans Excel, le score reste en mémoire et l'écriture est retentée au score suivant, à l'ouverture d'un classement et en quittant. Une map est reconnue par son chemin dans `assets/maps` : changer son titre garde ses scores, renommer son dossier non.
 
 Le menu liste le dossier `assets/maps` (code : `game/mapCatalog.hpp`, `game/menu.hpp`) :
 
@@ -273,6 +277,7 @@ Le code est séparé en modules, avec la même arborescence dans `src/` et `incl
 | `pose/tilt.*` | `TiltDetector` : inclinaison de la feuille (angles, directions actives, taps) |
 | `game/game.*` | `RhythmGame` : logique du jeu (notes, jugement, score, HP) — sans OpenGL |
 | `game/session.*` | `GameClock` (pause, décompte) et `GameSession` (déroulement) |
+| `game/leaderboard.*` | `Leaderboard` : classements par map, gardés dans `assets/leaderboard.csv` |
 | `game/dataset.*` | `DatasetRecorder` : enregistrement des parties (tilt, notes, jugements) pour l'IA |
 | `audio/audio.*` | musique, métronome et sons (miniaudio) |
 | `game/mapLoader.*` | maps JSON + générateur `genMap` |

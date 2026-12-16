@@ -31,6 +31,7 @@
 #include "game/dataset.hpp"
 #include "game/duel.hpp"
 #include "game/game.hpp"
+#include "game/leaderboard.hpp"
 #include "game/mapCatalog.hpp"
 #include "game/mapLoader.hpp"
 #include "game/menu.hpp"
@@ -105,6 +106,41 @@ const char* modeName(const reva::RhythmGame& g) {
   return g.mode() == reva::RhythmGame::Position ? "Position (H : mode tap)"
                                                 : "Tap + retour (H : mode position)";
 }
+
+/// Saisie du pseudo puis classement, à la fin d'une partie réussie.
+struct ScoreScreen {
+  enum State { Hidden, Typing, Shown };
+  State state = Hidden;
+  std::string pseudo;               ///< gardé pour la partie suivante
+  std::vector<std::string> result;  ///< classement après la saisie
+
+  void hide() {
+    state = Hidden;
+    result.clear();
+    glSetTextInput(false);
+  }
+
+  std::vector<std::string> lines(const reva::RhythmGame& g, double now, bool headset) const {
+    std::vector<std::string> out = {
+        "TERMINE", cv::format("Score %d   Precision %.1f %%", g.score(), g.accuracy()),
+        cv::format("Combo max %d   Miss %d", g.maxCombo(), g.count(reva::Miss)),
+        cv::format("Decalage moyen %+.0f ms", g.meanErrorMs()), ""};
+    if (state == Typing) {
+      const bool blink = (long)(now * 2.0) % 2 == 0;
+      out.push_back("Pseudo : " + pseudo + (blink ? "_" : " "));
+      out.push_back("");
+      out.push_back("Entree : enregistrer (vide : Anonyme)");
+      out.push_back("Tab : ne pas enregistrer");
+      if (headset) out.push_back("Manette : A/X enregistrer   B/Y ne pas enregistrer");
+    } else {
+      out.insert(out.end(), result.begin(), result.end());
+      out.push_back("");
+      out.push_back("R : rejouer   M : menu");
+      out.push_back(modeName(g));
+    }
+    return out;
+  }
+};
 
 std::vector<std::string> hudFor(const reva::GameSession& s, const reva::RhythmGame& g,
                                 const reva::TrackResult& r, double now) {
@@ -247,6 +283,18 @@ int run(int argc, char* argv[]) {
   if (mapGiven && (!reva::loadMap(mapPath, beatmap) || beatmap.notes.empty()))
     throw reva::MapError("Impossible de charger la map " + mapPath);
   reva::Menu menu(reva::scanMaps(cfg::MAPS_DIR));
+  reva::Leaderboard leaderboard(cfg::LEADERBOARD_PATH);
+  menu.setScoreProvider([&](const std::string& chart) {
+    leaderboard.reload();
+    return leaderboard.lines(reva::Leaderboard::mapId(chart, cfg::MAPS_DIR), 10);
+  });
+  ScoreScreen scoreScreen;
+  // Titre d'un chart dans le classement ; map hors du catalogue : son identifiant.
+  auto chartTitle = [&](const std::string& id) {
+    for (const reva::Menu::Chart& c : menu.charts())
+      if (reva::Leaderboard::mapId(c.path, cfg::MAPS_DIR) == id) return c.title;
+    return id;
+  };
   bool inMenu = !mapGiven;
   bool playedFromMenu = false;  // M ramène alors au choix du mode de cette map
 
@@ -474,15 +522,47 @@ int run(int argc, char* argv[]) {
     }
     const bool keyEnter = glPollKey(GLFW_KEY_ENTER) | glPollKey(GLFW_KEY_KP_ENTER);
     const bool keyBack = glPollKey(GLFW_KEY_BACKSPACE);
+    const bool keyTab = glPollKey(GLFW_KEY_TAB);
     // Manettes du casque (K) : toujours lues, pour ne pas les rejouer plus tard.
     const std::string pad = headset ? headset->takeButtons() : std::string();
     const bool keyMenu = glPollKey(GLFW_KEY_M) | (pad.find('M') != std::string::npos);
     const bool keyMode = glPollKey(GLFW_KEY_H);
-    // Fin de partie : A/X de la manette rejoue (comme R).
+    // Fin de partie : A/X de la manette rejoue (comme R), une fois le pseudo validé.
+    const bool typing = scoreScreen.state == ScoreScreen::Typing;
     const bool overScreen = session.phase() == reva::GameSession::Finished ||
                             session.phase() == reva::GameSession::Failed;
     const bool keyReset = glRhythmPollReset() |
-                          (overScreen && pad.find('E') != std::string::npos);
+                          (overScreen && !typing && pad.find('E') != std::string::npos);
+    if (typing) {
+      reva::Leaderboard::type(scoreScreen.pseudo, glTakeText());
+      const bool skip = keyTab || pad.find('B') != std::string::npos;
+      const bool save = !skip && (keyEnter || pad.find('E') != std::string::npos);
+      if (save || skip) {
+        const std::string id = reva::Leaderboard::mapId(mapPath, cfg::MAPS_DIR);
+        bool written = true;
+        if (save) {
+          reva::ScoreEntry e;
+          e.map = id;
+          e.title = chartTitle(id);
+          e.pseudo = scoreScreen.pseudo;
+          e.score = game.score();
+          e.accuracy = game.accuracy();
+          e.maxCombo = game.maxCombo();
+          e.misses = game.count(reva::Miss);
+          e.control = game.mode() == reva::RhythmGame::Position ? "Inclinaison" : "Tap";
+          written = leaderboard.add(e);
+        } else {
+          leaderboard.reload();
+        }
+        scoreScreen.result = leaderboard.lines(id, 5, save ? scoreScreen.pseudo : "");
+        if (!written) {
+          scoreScreen.result.push_back("Ecriture impossible : ferme leaderboard.csv (Excel ?)");
+          scoreScreen.result.push_back("Nouvel essai au prochain score ou en quittant");
+        }
+        scoreScreen.state = ScoreScreen::Shown;
+        glSetTextInput(false);
+      }
+    }
     if (keyMenu && !inMenu) {
       // Retour au menu, sur le choix du mode de la map jouée.
       recorder.end(game, "interrupted", session.songTime(reva::monotonicSec()));
@@ -653,6 +733,14 @@ int run(int argc, char* argv[]) {
     }
     }  // fin du jeu (hors menu)
 
+    // 3c) Classement : pseudo demandé à la fin d'une partie réussie (jamais pour l'IA).
+    if (session.phase() != Session::Finished) {
+      if (scoreScreen.state != ScoreScreen::Hidden) scoreScreen.hide();
+    } else if (scoreScreen.state == ScoreScreen::Hidden && !policy.loaded()) {
+      scoreScreen.state = ScoreScreen::Typing;
+      glSetTextInput(true);
+    }
+
     // 4) Son
     audio.sync(session.songTime(now) + audioOffset + avSync,
                !inMenu && session.phase() == reva::GameSession::Play &&
@@ -726,7 +814,11 @@ int run(int argc, char* argv[]) {
     // Flèche centrale et directions appuyées : celles de l'IA quand elle joue.
     glCubeSetGame(inMenu ? nullptr : &game, policy.loaded() ? &aiTilt : &last.tilt, last.sheet,
                   session.songTime(now));
-    std::vector<std::string> hud = inMenu ? menu.lines() : hudFor(session, game, last, now);
+    std::vector<std::string> hud =
+        inMenu ? menu.lines()
+        : scoreScreen.state != ScoreScreen::Hidden
+            ? scoreScreen.lines(game, now, headset && headset->connected())
+            : hudFor(session, game, last, now);
     if (inMenu && headset && headset->connected())
       hud.push_back("Manette : stick choisir   A/X valider   B/Y retour");
     if (duel && !inMenu) {

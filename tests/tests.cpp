@@ -15,6 +15,7 @@
 #include <thread>
 
 #include "game/duel.hpp"
+#include "game/leaderboard.hpp"
 #include "game/mapCatalog.hpp"
 #include "game/menu.hpp"
 #include "game/lanes.hpp"
@@ -702,7 +703,125 @@ static void testMenu() {
   CHECK(empty.screen() == reva::Menu::Maps);
 }
 
+// Écran Classements : un élément par chart, lignes demandées à l'ouverture.
+static void testMenuScores() {
+  reva::MapEntry a, b;
+  a.title = "A";
+  a.modes = reva::defaultModes("a.json");
+  a.modes.push_back({"Facile", "a2.json", 0.0});
+  b.title = "B";
+  b.modes = reva::defaultModes("b.json");
+  reva::Menu menu({a, b});
+  CHECK(menu.charts().size() == 3 && menu.charts()[1].title == "A - Facile" &&
+        menu.charts()[2].title == "B");
+  std::string asked;
+  menu.setScoreProvider([&](const std::string& chart) {
+    asked = chart;
+    return std::vector<std::string>{"1. LEO"};
+  });
+  menu.down();
+  menu.down();
+  menu.confirm();
+  CHECK(menu.screen() == reva::Menu::ScoreMaps);
+  menu.down();
+  CHECK(menu.confirm() == reva::Menu::None);
+  CHECK(menu.screen() == reva::Menu::Scores && asked == "a2.json");
+  menu.down();  // sans effet
+  bool shown = false;
+  for (const std::string& l : menu.lines()) shown |= l == "1. LEO";
+  CHECK(shown);
+  menu.back();
+  CHECK(menu.screen() == reva::Menu::ScoreMaps);
+  menu.back();
+  CHECK(menu.screen() == reva::Menu::Title);
+
+  reva::Menu empty({});
+  empty.down();
+  empty.down();
+  empty.confirm();
+  CHECK(empty.confirm() == reva::Menu::None && empty.screen() == reva::Menu::ScoreMaps);
+}
+
+static void testLeaderboard() {
+  namespace fs = std::filesystem;
+  using L = reva::Leaderboard;
+  const fs::path dir = fs::temp_directory_path() / "reva_test_scores";
+  fs::remove_all(dir);
+  fs::create_directories(dir / "maps" / "x");
+  const std::string file = (dir / "scores.csv").string();
+  auto entry = [](const char* map, const char* pseudo, int score) {
+    reva::ScoreEntry e;
+    e.map = map;
+    e.title = "Titre; \"x\"";
+    e.pseudo = pseudo;
+    e.score = score;
+    e.accuracy = 98.5;
+    e.maxCombo = 12;
+    e.misses = 3;
+    e.control = "Tap";
+    return e;
+  };
+  {
+    L board(file);
+    CHECK(board.ranking("x").empty() && !fs::exists(file));
+    CHECK(board.add(entry("x", "Lea", 100)));
+    CHECK(board.add(entry("x", "Tom", 300)));
+    CHECK(board.add(entry("x", "LEA", 200)));  // même pseudo, meilleur score
+    CHECK(board.add(entry("x", "", 50)));
+    CHECK(board.add(entry("x", "  ", 40)));    // anonymes : toutes les parties
+    CHECK(board.add(entry("y", "Tom", 999)));  // autre map : autre classement
+  }
+  {
+    // Fichier réenregistré sans fin de ligne, avec une ligne abîmée.
+    std::ofstream(file, std::ios::binary | std::ios::app) << "n'importe quoi\r\nx;T;Zoe;250";
+    L board(file);  // nouvelle session
+    const std::vector<reva::ScoreEntry> r = board.ranking("x");
+    CHECK(r.size() == 5);
+    if (r.size() == 5) {
+      CHECK(r[0].pseudo == "Tom" && r[0].score == 300 && r[0].accuracy == 98.5);
+      CHECK(r[0].maxCombo == 12 && r[0].misses == 3 && r[0].control == "Tap");
+      CHECK(!r[0].date.empty());
+      CHECK(r[1].pseudo == "Zoe" && r[2].pseudo == "LEA" && r[2].score == 200);
+      CHECK(r[3].pseudo == L::anonymous && r[4].pseudo == L::anonymous);
+    }
+    CHECK(board.ranking("y").size() == 1);
+    CHECK(board.add(entry("x", "Max", 10)));  // pas collé à la ligne de Zoe
+    CHECK(board.ranking("x").size() == 6);
+    const std::vector<std::string> l = board.lines("x", 2, "max ");
+    CHECK(l.size() == 4 && l[0] == "1. Tom   300   98.5 %" && l[2] == "..." &&
+          l[3] == "> 6. Max   10   98.5 % <");
+    CHECK(board.lines("z", 5).size() == 1);
+  }
+  {
+    // Écriture impossible (dossier absent), puis de nouveau possible : rien n'est perdu.
+    const fs::path late = dir / "late";
+    L board((late / "s.csv").string());
+    CHECK(!board.add(entry("x", "Lea", 1)));
+    CHECK(board.ranking("x").size() == 1);
+    fs::create_directories(late);
+    CHECK(board.add(entry("x", "Tom", 2)));
+    CHECK(L((late / "s.csv").string()).ranking("x").size() == 2);
+  }
+
+  const std::string maps = (dir / "maps").string();
+  CHECK(L::mapId(maps + "/x/../x/map.json", maps) == "x/map.json");
+  CHECK(L::mapId((dir / "autre.json").string(), maps).find("autre.json") != std::string::npos);
+
+  std::string p;
+  L::type(p, "-=L\xC3\xA9" "a;");
+  CHECK(p == "Lea");
+  L::type(p, "\b-1");
+  CHECK(p == "Le-1");
+  L::type(p, "\b\b\b\b\b\b");
+  CHECK(p.empty());
+  L::type(p, "abcdefghijklmnopqrstuvwxyz");
+  CHECK((int)p.size() == L::maxPseudo);
+  fs::remove_all(dir);
+}
+
 int main() {
+  testLeaderboard();
+  testMenuScores();
   testMapCatalog();
   testMenu();
   testCalibrationScale();
