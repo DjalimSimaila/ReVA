@@ -57,6 +57,11 @@ void glSetInfo(const std::vector<std::string>& lines);
 void glCubeToggleTiltPlane();
 bool glCubeTiltPlaneEnabled();
 
+/// Jeu en vue de dessus fixe (flèches dans le plan de référence, sans suivre la feuille).
+void glCubeToggleFlatGame();
+bool glCubeFlatGame();
+bool glPollFlatGameToggle();  ///< touche G
+
 /// Jeu de rythme : le pointeur, les dimensions courantes de la feuille et l'horloge
 /// sont fournis par main à chaque frame. glCubeDraw dessine le jeu après la feuille,
 /// avant le swap des buffers. tilt oriente la flèche centrale et l'état "pressed".

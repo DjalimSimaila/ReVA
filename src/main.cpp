@@ -415,6 +415,10 @@ int run(int argc, char* argv[]) {
     // 1) Commandes clavier
     if (glPollPassthroughToggle()) glCubeToggleBackground();
     if (glPollTiltPlaneToggle()) glCubeToggleTiltPlane();
+    if (glPollFlatGameToggle()) {
+      glCubeToggleFlatGame();
+      std::cout << "Jeu " << (glCubeFlatGame() ? "en vue de dessus fixe" : "sur la feuille") << std::endl;
+    }
     if (glPollPauseToggle() && !inMenu) session.togglePause(reva::monotonicSec());
     if (glPollKey(GLFW_KEY_N) && tracking) tracking->recalibrate();
     if (glPollKey(GLFW_KEY_X) && tracking) tracking->flipX();

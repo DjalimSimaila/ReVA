@@ -196,6 +196,10 @@ double viewApproach = 2.0;
 bool viewWide = true;
 // Projection x vue des sprites du jeu : la caméra (fenêtre) ou la vue de dessus (miroir).
 glm::mat4 drawVP(1.f);
+// Jeu en vue de dessus fixe (touche G) au lieu de suivre la pose de la feuille.
+bool flatGame = false;
+// Rapport largeur/hauteur de la vue caméra (voir glCubeInit).
+float baseAspect = 4.f / 3.f;
 // Couleur dominante des flèches Arrow-note/<dir>.png.
 const glm::vec3 DIR_COLOR[4] = {
     {0.96f, 0.70f, 0.34f}, {0.31f, 0.80f, 0.89f}, {0.78f, 0.35f, 0.68f}, {0.78f, 0.35f, 0.68f}};
@@ -221,6 +225,7 @@ bool resetRequested = false;
 bool passthroughToggleRequested = false;
 bool pauseToggleRequested = false;
 bool tiltPlaneToggleRequested = false;
+bool flatGameToggleRequested = false;
 std::set<int> pressedKeys;   // autres touches, lues par glPollKey
 
 // HUD texte (plein écran, par-dessus la scène) : redessiné seulement s'il change.
@@ -486,6 +491,7 @@ void rhythmKeyCallback(GLFWwindow*, int key, int scancode, int action, int) {
   if (key == GLFW_KEY_P) passthroughToggleRequested = true;  // B (mode VR) : via glPollKey
   if (key == GLFW_KEY_SPACE) pauseToggleRequested = true;
   if (key == GLFW_KEY_T) tiltPlaneToggleRequested = true;
+  if (key == GLFW_KEY_G) flatGameToggleRequested = true;
   if (key == GLFW_KEY_F12) captureRequested = true;
   if (key == GLFW_KEY_Q) quitRequested = true;
 }
@@ -1204,8 +1210,17 @@ static void drawRhythmLayer(const reva::RhythmGame& game, const reva::TiltDetect
 
 void glRhythmDraw(const reva::RhythmGame& game, const reva::TiltDetector* tilt,
                   double nowSec, const std::array<bool, 4>& keys) {
-  if (!rhythmReady || !hasPose) return;
-  drawVP = proj * lastModelView;
+  if (!rhythmReady || (!hasPose && !flatGame)) return;
+  if (flatGame) {
+    // Vue de dessus fixe, indépendante de la feuille (touche G) : plus facile à lire quand
+    // la caméra voit la feuille de dessus ou de biais. Cadrage centré sur la feuille,
+    // au rapport de la fenêtre de rendu.
+    const float halfH = std::max(sheetH_ * 0.8f, sheetW_ * 0.8f / baseAspect);
+    const float halfW = halfH * baseAspect;
+    drawVP = glm::ortho(-halfW, halfW, -halfH, halfH, -100.f, 100.f);
+  } else {
+    drawVP = proj * lastModelView;
+  }
   drawRhythmLayer(game, tilt, nowSec, keys);
 }
 
@@ -1362,6 +1377,15 @@ bool glPollTiltPlaneToggle() {
   return requested;
 }
 
+bool glPollFlatGameToggle() {
+  bool requested = flatGameToggleRequested;
+  flatGameToggleRequested = false;
+  return requested;
+}
+
+void glCubeToggleFlatGame() { flatGame = !flatGame; }
+bool glCubeFlatGame() { return flatGame; }
+
 bool glPollKey(int key) {
   return pressedKeys.erase(key) > 0;
 }
@@ -1407,11 +1431,8 @@ void glSetWindowPos(int x, int y) {
   if (window) glfwSetWindowPos(window, x, y);
 }
 
-// Rapport largeur/hauteur de la vue caméra : la projection (tirée de K) est calculée pour lui.
-// La fenêtre peut avoir une autre forme : le rendu est alors centré avec des bandes noires,
-// sans toucher au traitement (la pose et le jeu ne dépendent pas de la fenêtre).
-static float baseAspect = 4.f / 3.f;
-
+// La fenêtre peut avoir une autre forme que la caméra (baseAspect) : le rendu est alors
+// centré avec des bandes noires, sans toucher au traitement.
 bool glCubeInit(const CameraParams& cam, cv::Size size) {
   if (!glfwInit()) {
     std::cerr << "Impossible d'initialiser GLFW" << std::endl;

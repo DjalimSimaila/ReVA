@@ -155,6 +155,7 @@ En cas d'erreur fatale, le programme affiche un message et sort avec un code pro
 | `F` | panneau FPS en haut à gauche, aussi dans le casque (voir ci-dessous) |
 | `F12` | capture de la fenêtre (`capture_NNN.png`) |
 | `P` / `T` | passthrough (fond caméra) / plan de référence du tilt |
+| `G` | jeu en vue de dessus fixe : les flèches restent dans le plan de référence au lieu de suivre la feuille (plus lisible avec une caméra de dessus) |
 | `B` | mode VR : la skybox `assets/skybox.png` remplace l'image caméra en fond (aussi dans le casque) |
 | `D` | fenêtres de debug OpenCV |
 | flèches | taps clavier (debug) |
