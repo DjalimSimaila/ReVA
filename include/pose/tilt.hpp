@@ -43,6 +43,12 @@ namespace reva {
         double calibSec = 0.8;       ///< durée d'immobilité pour mesurer le neutre
         double calibSpreadDeg = 8.0; ///< au-delà, la feuille a bougé : on recommence
         double lostSec = 0.3;        ///< sans détection : on relâche la direction
+        /// Anticipation (caméra seulement) : l'appui part dès que, à la vitesse actuelle,
+        /// le seuil serait franchi dans moins de leadSec. Compense le retard du retour
+        /// son/image. 0 : désactivée.
+        double leadSec = 0.080;
+        double leadMinSpeed = 40.0;  ///< deg/s : en dessous (tremblement), pas d'anticipation
+        double leadFloorDeg = 3.0;   ///< angle minimal pour anticiper
       };
 
       TiltDetector() = default;
@@ -82,7 +88,7 @@ namespace reva {
 
     private:
       void calibrate(const cv::Vec3d& normal, double t);
-      void updateActive(double t, double prevRight, double prevUp, double prevT);
+      void updateActive(double t, double prevRight, double prevUp, double prevT, double leadSec);
       void release(double t);  ///< relâche la direction active, s'il y en a une
       static double component(int dir, double right, double up);
 
@@ -100,6 +106,8 @@ namespace reva {
       double lastT_ = 0.0;
       double tiltRight_ = 0.0, tiltUp_ = 0.0;
       int activeDir_ = -1;
+      double pressTime_ = 0.0;  ///< date du dernier appui (peut être anticipée)
+      bool pending_ = false;    ///< appui anticipé, seuil de relâchement pas encore atteint
       std::vector<TapEvent> taps_;
   };
 

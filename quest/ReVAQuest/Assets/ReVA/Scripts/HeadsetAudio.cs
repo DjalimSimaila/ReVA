@@ -14,9 +14,9 @@ using UnityEngine.Networking;
 public class HeadsetAudio : MonoBehaviour
 {
     [Tooltip("Décalage en plus (ms) : positif = musique jouée plus tôt")]
-    public float extraOffsetMs = 0f;
+    public float extraOffsetMs = 80f;
     [Tooltip("Écart toléré avant de recaler la musique (s)")]
-    public float resyncThreshold = 0.04f;
+    public float resyncThreshold = 0.025f;
 
     readonly object inLock = new object();
     byte[] pendingMusic;

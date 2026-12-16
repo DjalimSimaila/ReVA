@@ -68,7 +68,7 @@ namespace reva {
     lastT_ = t;
 
     updateActive(t, hadLast ? prevRight : tiltRight_, hadLast ? prevUp : tiltUp_,
-                 hadLast ? prevT : t);
+                 hadLast ? prevT : t, p_.leadSec);
   }
 
   void TiltDetector::feed(double rightDeg, double upDeg, double t) {
@@ -80,7 +80,7 @@ namespace reva {
     tiltUp_ = upDeg;
     hasLast_ = true;
     lastT_ = t;
-    updateActive(t, prevRight, prevUp, prevT);
+    updateActive(t, prevRight, prevUp, prevT, 0.0);  // pas de retard caméra à compenser
   }
 
   void TiltDetector::lost(double t) {
@@ -142,15 +142,20 @@ namespace reva {
 
   void TiltDetector::release(double t) {
     if (activeDir_ < 0) return;
-    taps_.push_back({activeDir_, t, false});
+    taps_.push_back({activeDir_, std::max(t, pressTime_), false});  // jamais avant l'appui
     activeDir_ = -1;
   }
 
-  void TiltDetector::updateActive(double t, double prevRight, double prevUp, double prevT) {
+  void TiltDetector::updateActive(double t, double prevRight, double prevUp, double prevT,
+                                  double leadSec) {
     if (activeDir_ >= 0) {
       const double c = component(activeDir_, tiltRight_, tiltUp_);
       const double prev = component(activeDir_, prevRight, prevUp);
-      if (c < p_.exitDeg) {
+      if (c >= p_.exitDeg) pending_ = false;
+      // Appui anticipé : on est encore sous exitDeg, on ne relâche que si le geste
+      // s'arrête ou repart en arrière.
+      const bool stillRising = pending_ && c > prev;
+      if (c < p_.exitDeg && !stillRising) {
         const bool crossed = prev > p_.exitDeg && prev - c > 1e-9;
         release(crossed ? prevT + (t - prevT) * (prev - p_.exitDeg) / (prev - c) : t);
       }
@@ -160,15 +165,26 @@ namespace reva {
       if (d == activeDir_) continue;
       const double c = component(d, tiltRight_, tiltUp_);
       const double other = d < 2 ? std::fabs(tiltRight_) : std::fabs(tiltUp_);
-      if (c <= p_.enterDeg || c < p_.dominance * other) continue;
+      if (c < p_.dominance * other) continue;
 
-      // Date du franchissement interpolée entre les deux frames : plus fine que 33 ms.
       const double prev = component(d, prevRight, prevUp);
+      const double speed = t > prevT ? (c - prev) / (t - prevT) : 0.0;
+      const bool crossed = c > p_.enterDeg;
+      const bool imminent = !crossed && leadSec > 0.0 && c > p_.leadFloorDeg &&
+          speed > p_.leadMinSpeed && c + speed * leadSec > p_.enterDeg;
+      if (!crossed && !imminent) continue;
+
+      // L'appui est daté du franchissement du seuil, pour que le jugement ne change pas :
+      // interpolé entre les deux frames s'il a eu lieu, extrapolé s'il est anticipé.
       double tapT = t;
-      if (prev < p_.enterDeg && c - prev > 1e-9)
+      if (imminent)
+        tapT = t + (p_.enterDeg - c) / speed;
+      else if (prev < p_.enterDeg && c - prev > 1e-9)
         tapT = prevT + (t - prevT) * (p_.enterDeg - prev) / (c - prev);
       release(tapT);  // passage direct d'une direction à une autre
       activeDir_ = d;
+      pressTime_ = tapT;
+      pending_ = imminent && c < p_.exitDeg;
       taps_.push_back({d, tapT, true});
       break;
     }

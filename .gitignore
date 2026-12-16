@@ -7,3 +7,4 @@ calibrate
 test**
 data/**
 __pycache__/
+!docs/tests.md

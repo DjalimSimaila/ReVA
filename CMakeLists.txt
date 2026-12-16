@@ -93,6 +93,7 @@ if(DOXYGEN_FOUND)
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
     COMMENT "Generation de la documentation Doxygen"
     VERBATIM)
+  add_custom_target(docs DEPENDS doc)  # alias : `make docs` dans build/
 else()
   message(STATUS "Doxygen introuvable : cible 'doc' indisponible (doxygen Doxyfile a la main)")
 endif()
