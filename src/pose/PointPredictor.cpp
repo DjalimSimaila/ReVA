@@ -6,18 +6,18 @@ PointPredictor::PointPredictor(){
 }
 
 void PointPredictor::reset(){
-  this->KF.transitionMatrix = (cv::Mat_<float>(4, 4) << 1, 0, 1, 0,
+  this->KF.transitionMatrix = cv::Mat(cv::Matx<float,4,4>(1, 0, 1, 0,
       0, 1, 0, 1,
       0, 0, 1, 0,
-      0, 0, 0, 1);
+      0, 0, 0, 1));
 
-  this->KF.measurementMatrix = (cv::Mat_<float>(2, 4) << 1, 0, 0, 0,
-      0, 1, 0, 0);
+  this->KF.measurementMatrix = cv::Mat(cv::Matx<float,2,4>(1, 0, 0, 0,
+      0, 1, 0, 0));
 
   setIdentity(this->KF.processNoiseCov, cv::Scalar(1e-4));
   setIdentity(this->KF.measurementNoiseCov, cv::Scalar(1e-1));
   setIdentity(this->KF.errorCovPost, cv::Scalar(1));
-  this->KF.statePost = (cv::Mat_<float>(4, 1) << 0, 0, 0, 0);
+  this->KF.statePost = cv::Mat(cv::Matx<float,4,1>(0, 0, 0, 0));
 }
 
 void PointPredictor::correct(cv::Mat measurement){

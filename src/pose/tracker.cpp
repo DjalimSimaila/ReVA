@@ -58,7 +58,7 @@ namespace reva {
       for (int i = 0; i < 4; ++i) {
         const cv::Point2f predicted = predictors_[i].predict();
         res.predicted[i] = (newSheet || !hadPrev) ? corners[i] : predicted;
-        predictors_[i].correct((cv::Mat_<float>(2, 1) << corners[i].x, corners[i].y));
+        predictors_[i].correct(cv::Mat(cv::Matx<float,2,1>(corners[i].x, corners[i].y)));
       }
 
       cv::cornerSubPix(toGrayScale(frame), corners, cv::Size(5, 5), cv::Size(-1, -1),

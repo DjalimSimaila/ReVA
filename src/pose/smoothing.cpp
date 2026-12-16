@@ -55,10 +55,9 @@ namespace reva {
       const cv::Vec4d q = normalizeQuat(qIn);
       const double w = q[0], x = q[1], y = q[2], z = q[3];
 
-      cv::Mat R = (cv::Mat_<double>(3, 3) <<
-          1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - w * z),       2.0 * (x * z + w * y),
+      cv::Mat R = cv::Mat(cv::Matx<double,3,3>(1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - w * z),       2.0 * (x * z + w * y),
           2.0 * (x * y + w * z),       1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - w * x),
-          2.0 * (x * z - w * y),       2.0 * (y * z + w * x),       1.0 - 2.0 * (x * x + y * y));
+          2.0 * (x * z - w * y),       2.0 * (y * z + w * x),       1.0 - 2.0 * (x * x + y * y)));
 
       cv::Mat rvec;
       cv::Rodrigues(R, rvec);

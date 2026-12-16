@@ -143,9 +143,9 @@ void virtualSheetPose(double rightDeg, double upDeg, cv::Mat& rvec, cv::Mat& tve
   cv::Mat A, U;
   cv::Rodrigues(cv::Vec3d(0, -rightDeg * d, 0), A);
   cv::Rodrigues(cv::Vec3d(-upDeg * d, 0, 0), U);
-  const cv::Mat facing = (cv::Mat_<double>(3, 3) << 1, 0, 0, 0, -1, 0, 0, 0, -1);
+  const cv::Mat facing = cv::Mat(cv::Matx<double,3,3>(1, 0, 0, 0, -1, 0, 0, 0, -1));
   cv::Rodrigues(cv::Mat(A * U * facing), rvec);
-  tvec = (cv::Mat_<double>(3, 1) << 0.0, 0.0, 450.0);
+  tvec = cv::Mat(cv::Matx<double,3,1>(0.0, 0.0, 450.0));
 }
 
 void printUsage() {
@@ -261,8 +261,8 @@ int run(int argc, char* argv[]) {
     // petite pour que les deux tiennent côte à côte sur un écran 1920 px.
     if (duelPlayer) frameSize = cv::Size(940, 529);
     const double f = 1000.0 * frameSize.width / 1280.0;
-    cam.K = (cv::Mat_<double>(3, 3) << f, 0, frameSize.width / 2.0, 0, f, frameSize.height / 2.0,
-             0, 0, 1);
+    cam.K = cv::Mat(cv::Matx<double,3,3>(f, 0, frameSize.width / 2.0, 0, f, frameSize.height / 2.0,
+             0, 0, 1));
     cam.dist = cv::Mat::zeros(1, 5, CV_64F);
   } else {
     vision = std::make_unique<reva::VisionProcessor>(source, camPath, mirrored);

@@ -32,7 +32,7 @@ static cv::Mat sheetRvec(double rightDeg, double upDeg) {
   cv::Mat A, U, rvec;
   cv::Rodrigues(cv::Vec3d(0, -rightDeg * d, 0), A);
   cv::Rodrigues(cv::Vec3d(-upDeg * d, 0, 0), U);
-  const cv::Mat facing = (cv::Mat_<double>(3, 3) << 1, 0, 0, 0, -1, 0, 0, 0, -1);
+  const cv::Mat facing = cv::Mat(cv::Matx<double,3,3>(1, 0, 0, 0, -1, 0, 0, 0, -1));
   cv::Rodrigues(cv::Mat(A * U * facing), rvec);
   return rvec;
 }
@@ -116,7 +116,7 @@ static void testTilt() {
 
 static void testPose() {
   CameraParams cam;
-  cam.K = (cv::Mat_<double>(3, 3) << 600, 0, 320, 0, 600, 240, 0, 0, 1);
+  cam.K = cv::Mat(cv::Matx<double,3,3>(600, 0, 320, 0, 600, 240, 0, 0, 1));
   cam.dist = cv::Mat::zeros(1, 5, CV_64F);
   cv::RNG rng(3);
   cv::Mat prevR, prevT;
@@ -411,7 +411,7 @@ static void testCalibrationScale() {
   const char* path = "reva_test_camera.yaml";
   {
     cv::FileStorage fs(path, cv::FileStorage::WRITE);
-    fs << "camera_matrix" << (cv::Mat_<double>(3, 3) << 884, 0, 640, 0, 884, 360, 0, 0, 1);
+    fs << "camera_matrix" << cv::Mat(cv::Matx<double,3,3>(884, 0, 640, 0, 884, 360, 0, 0, 1));
     fs << "distortion_coefficients" << cv::Mat::zeros(1, 5, CV_64F);
   }
   CameraParams cam;
